@@ -15,12 +15,7 @@ Prototype order:
 
 ## Development
 
-```sh
-uv sync
-uv run pytest
-```
-
-The OCR tests run only when `tesseract` is on `PATH`.
+Run the tests with `vm/test.sh` (see Sandbox). The OCR tests run only when `tesseract` is on `PATH`.
 
 ## Dependencies
 
@@ -33,3 +28,14 @@ No third-party code lives in this repository. Python packages are declared in `p
 - `src/faxmesh/framing.py`: split a message into mesh packets, reassemble with dedup and timeout.
 - `src/faxmesh/render.py`: text to a multi-page Group 4 fax TIFF.
 - `docs/design.md`: technical design (draft).
+
+## Sandbox
+
+Third-party packages are installed and run only inside a KVM guest, never on the host.
+
+```sh
+vm/create.sh /path/to/debian-13-genericcloud-amd64.qcow2   # once; verify the image's SHA512 first
+vm/test.sh                                                 # sync the tree into the VM and run pytest
+```
+
+The VM sits on the libvirt `default` NAT network. Host ufw rules allow it DHCP, DNS and internet access, and deny it the LAN.

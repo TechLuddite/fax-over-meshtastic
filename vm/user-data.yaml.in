@@ -1,0 +1,22 @@
+#cloud-config
+# Dev sandbox for fax-over-meshtastic. Third-party packages are installed
+# and run here, never on the host.
+hostname: fax-dev
+users:
+  - name: dev
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - @SSH_PUBKEY@
+ssh_pwauth: false
+package_update: true
+packages:
+  - git
+  - rsync
+  - pipx
+  - tesseract-ocr
+  - fonts-dejavu-core
+runcmd:
+  - [sudo, -u, dev, -H, pipx, install, "uv==@UV_VERSION@"]
+  - [touch, /var/lib/cloud/fax-dev-ready]
