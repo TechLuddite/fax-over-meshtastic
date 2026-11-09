@@ -12,3 +12,24 @@ Prototype order:
 2. Inbound path: mesh text to printed fax.
 3. OCR and the outbound path: fax to mesh text.
 4. A second gateway at real distance.
+
+## Development
+
+```sh
+uv sync
+uv run pytest
+```
+
+The OCR tests run only when `tesseract` is on `PATH`.
+
+## Dependencies
+
+No third-party code lives in this repository. Python packages are declared in `pyproject.toml` and pinned with hashes in `uv.lock`. System packages for the gateway (Asterisk, SpanDSP, Tesseract) will be installed by a setup script that pins versions.
+
+## Layout
+
+- `src/faxmesh/addressing.py`: ten-digit dial string to and from a node number.
+- `src/faxmesh/text.py`: ASCII normalisation before transmission.
+- `src/faxmesh/framing.py`: split a message into mesh packets, reassemble with dedup and timeout.
+- `src/faxmesh/render.py`: text to a multi-page Group 4 fax TIFF.
+- `docs/design.md`: technical design (draft).
