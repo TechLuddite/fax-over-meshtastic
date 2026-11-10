@@ -1,4 +1,4 @@
-<!-- Copied from Substrata document "Fax over Meshtastic: technical design" (path design/technical-write-up, revision 1) on 2026-11-08. Status there: draft, not human reviewed. -->
+<!-- Copied from Substrata document "Fax over Meshtastic: technical design" (path design/technical-write-up, revision 2) on 2026-11-09. Status there: draft, not human reviewed. -->
 
 # Fax over Meshtastic: technical design
 
@@ -45,6 +45,8 @@ The dial plan works as follows.
 3. Asterisk matches a ten-digit pattern, answers, and runs ReceiveFAX into a TIFF file. It passes the digits to the daemon.
 4. The daemon converts the digits to the node ID: `!%08x` of the integer.
 
+The daemon refuses `0000000000` (node 0), `4294967295` (the broadcast address) and anything above the 32-bit range, because a fax is always a direct message.
+
 A directory card listing each gateway's dial number would be printed beside each machine. Short-code aliases (for example, dial 101 for a named site) can be added in the Asterisk dial plan.
 
 ## Outbound path: fax to mesh
@@ -52,35 +54,40 @@ A directory card listing each gateway's dial number would be printed beside each
 1. The fax machine calls the gateway, and Asterisk saves the received pages as a TIFF.
 2. The daemon splits the pages and runs Tesseract OCR on each one.
 3. The text is cleaned up: whitespace collapsed, non-ASCII characters removed or transliterated.
-4. A short header is added with the source node, a message ID and the part number.
-5. The text is split into chunks that fit the Meshtastic payload limit. The usable payload is about 200 bytes per packet (likely; confirm against the current firmware constant).
-6. Each chunk is sent as a direct message to the destination node, with want_ack set.
+4. Each part gets a header line `FX1 <message ID, 6 hex> <part>/<total>`. The source node is not in the header, because the receiver reads it from the packet's `from` field.
+5. The text is split into parts of at most 200 bytes including the header, breaking after a space or newline where one exists. See Q2 for where 200 comes from.
+6. Each part is sent as a direct message to the destination node, with want_ack set.
 7. Optionally, the daemon faxes a one-page delivery receipt back to the sender once all the ACKs arrive.
 
 ## Inbound path: mesh to fax
 
 1. The daemon subscribes to received text packets addressed to its node.
-2. It reassembles multi-part messages by message ID. Any message that stays incomplete after a timeout is printed with a marker showing the missing parts.
-3. It renders the text to a fax-ready TIFF (G3 or G4, 204×196 fine resolution). The page carries a header with the sender's node name, the time and the message ID.
+2. It reassembles multi-part messages by sender and message ID, and drops duplicate parts, including retransmits that arrive after the message completed. Any message that stays incomplete after a timeout is printed with `[part N of M missing]` in place of each gap.
+3. It renders the text to a fax TIFF: 1-bit, Group 4, 1728 pixels wide, 204×196 dpi (fine mode). Each page header carries the sender's node name and ID, a `REPLY` line with the sender's ten-digit dial number, the time, the message ID and the page number. A header too long for the page wraps onto further lines rather than being cut.
 4. The daemon writes an Asterisk call file that dials the ATA extension and runs SendFAX.
 5. If the machine is busy or doesn't answer, the daemon retries on a backoff.
 
-This path also accepts plain direct messages from any Meshtastic app user. That gives a "text to paper" service with no fax machine needed at the sending end.
+This path also accepts plain direct messages from any Meshtastic app user. That gives a "text to paper" service with no fax machine needed at the sending end. A text packet that doesn't start with a valid `FX1` header is treated as one of these.
 
 ## Risks
 
-- R1, OCR accuracy. Standard fax resolution (204×98) gives poor OCR. The mitigation is to tell senders to use fine mode and typed text in a large, plain font. Handwriting will mostly fail. The original TIFF can be kept locally for audit.
-- R2, airtime. LoRa throughput is low, and some regions enforce duty-cycle limits, for example in the EU 868 MHz bands. A full page of text is about ten packets, and on a busy mesh that is a noticeable load. The mitigation is a per-message size cap and a page limit.
+- R1, OCR accuracy. Standard fax resolution (204×98) gives poor OCR. The mitigation is to tell senders to use fine mode and typed text in a large, plain font. Handwriting will mostly fail. The original TIFF can be kept locally for audit. An observation from 2026-11-08: Tesseract read the hex node ID `!a1b2c3d4` on a rendered page as `!alb2c3d4`, while the decimal dial number read back correctly. Anything a recipient needs to copy or OCR from a page, such as the reply address, should therefore be printed in digits.
+- R2, airtime. LoRa throughput is low, and some regions enforce duty-cycle limits, for example in the EU 868 MHz bands. A full page of text is about ten packets, and on a busy mesh that is a noticeable load. The mitigation is a per-message cap, set to 20 parts by default (about two pages).
 - R3, delivery confidence. Meshtastic ACKs confirm delivery per packet, hop by hop. They don't confirm the end-to-end message. The daemon needs its own reassembly and receipt logic.
 - R4, privacy. Fax content sits in plain text on both gateways and crosses the mesh. Use direct messages, which newer firmware encrypts with public keys (likely; confirm which firmware version added this). Also purge the gateway files on a schedule.
 - R5, local fax reliability over G.711. On a quiet LAN this is usually fine. If it isn't, enable T.38 between the ATA and Asterisk.
+- R6, TIFF compatibility with SendFAX. The renderer writes Group 4 TIFFs with Pillow. Whether SpanDSP's SendFAX accepts them without conversion is unverified and gets settled in prototype step 2.
 
 ## Open questions
 
 - Q1. Does any existing project already do this? Owner: TechLuddite, to search GitHub and the Meshtastic community before building.
-- Q2. What is the current maximum text payload in Meshtastic firmware? Owner: whoever writes the chunker, to check the firmware source.
+- Q2. What is the current maximum text payload in Meshtastic firmware? Partly answered on 2026-11-08 from source, not from a radio. The protobufs define `Constants.DATA_PAYLOAD_LEN = 233` in `meshtastic/mesh.proto` (protobufs master at commit `85f3f43`). The firmware's `src/mesh/RadioInterface.h` defines `MAX_LORA_PAYLOAD_LEN 255` and `MESHTASTIC_PKC_OVERHEAD 12`, so public-key direct messages lose 12 more bytes of the radio frame. The chunker uses 200 bytes to leave margin for both. Still open: the exact largest text payload that sends as a PKI direct message on current firmware, measured on hardware. Owner: first prototype build.
 - Q3. Should the dial format be the raw ten-digit decimal number, or short aliases only? Owner: TechLuddite, as a design decision.
 - Q4. Which ATA models to standardise on, and whether their dial-plan settings pass ten-digit strings through unchanged. Owner: first prototype build.
+
+## Implementation status
+
+As of 2026-11-08, the private repository `TechLuddite/fax-over-meshtastic` holds the parts of the inbound path that need no hardware: dial-string addressing, ASCII clean-up, the `FX1` framing and reassembly, and the TIFF renderer, with 32 passing tests. The Meshtastic library, the Asterisk integration and the OCR step of the outbound path are not written yet.
 
 ## Prototype plan
 
@@ -89,3 +96,7 @@ This path also accepts plain direct messages from any Meshtastic app user. That 
 3. Add the inbound path first, mesh text to printed fax, because it doesn't depend on OCR.
 4. Add OCR and the outbound path.
 5. Test across real distance with a second gateway.
+
+## Provenance of this document
+
+Revision 1 was written by an AI agent and has not been human reviewed. Revision 2 was written by an AI agent on 2026-11-08 from revision 1, the `fax-over-meshtastic` summary in `ideas.backlog`, the Meshtastic protobufs and firmware sources on GitHub, and the code and test results in the repository. Treat the Q2 constants as sourced but dated, since firmware changes them over time. Treat the R1 OCR observation as one test page rendered by this project's renderer, not a measurement of real faxed pages.
