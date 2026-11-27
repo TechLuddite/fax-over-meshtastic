@@ -134,6 +134,8 @@ The code:
 23. The sender's node name on the page comes from the node's database, which the sender controls. It is cut to one ASCII line of at most 40 characters and goes only into the TIFF image.
 24. In the step 4 test node B acknowledged each of the three packets, 8 radio packets crossed the relay during the send in one run and 9 in another, and gateway B's page carried `REPLY 2712847315`.
 
+25. Luddite Scout in the CI job read the new `uv.lock` on the pull request for this step: 1 lockfile, 34 unique package versions. The gate passed at fail-on medium with no accepted entries, and the repository has no `.scout-accepted.json`. The job log does not say which advisory data the dependency check read.
+
 Not covered: a real radio and real distance, a public-key direct message, more than one hop, a lost or repeated radio packet (the relay drops none), a message that times out with parts missing on a live node, sending and receiving through one node at the same time, the arm64 and armhf builds of the `meshtasticd` package, airtime and duty-cycle limits, and a real fax machine and ATA.
 
 Open items after step 4:
