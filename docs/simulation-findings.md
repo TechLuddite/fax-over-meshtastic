@@ -20,9 +20,11 @@ Two gateway VMs, `gw-a` and `gw-b`, each standing in for a Pi:
 
 This tests the real firmware and the real Meshtastic Python library, with only the LoRa link simulated.
 
+Built on 2026-11-27 in one VM instead of two, with one relay process for both nodes. See "Prototype step 4" below.
+
 ## Open before building
 
-- A2. Review the full Scout report for `meshtastic/python` (9 high, 14 medium known-advisory findings in its locked versions, 1 medium workspace-settings finding): `python3 -I -S ~/Projects/Public/Luddite-Scout/bin/scout meshtastic/python`. Owner: TechLuddite.
+- A2. Review the full Scout report for `meshtastic/python` (9 high, 14 medium known-advisory findings in its locked versions, 1 medium workspace-settings finding): `python3 -I -S ~/Projects/Public/Luddite-Scout/bin/scout meshtastic/python`. Owner: TechLuddite. Done on 2026-11-27, see "Prototype step 4" item 1.
 
 ## Prototype step 1, 2026-11-27
 
@@ -90,9 +92,73 @@ Open items after step 3:
 - O7. A mesh sender that implements `PacketSender` with a Meshtastic node. Blocked on A2 and A3. Owner: TechLuddite.
 - O8. The Tesseract package version on Raspberry Pi OS arm64. Owner: first prototype build.
 
+## Prototype step 4: mesh link in simulation, 2026-11-27
+
+Status: written by an AI agent, not human reviewed. D9 to D14 were decided by TechLuddite on 2026-11-27.
+
+Result: `vm/test-fax.sh` passes all four tests in the `fax-dev` VM. In the step 4 test a two-page fax of 441 typed characters goes into gateway A, crosses two simulated Meshtastic nodes as three acknowledged text packets, and comes out of gateway B as a one-page fax on which OCR finds all 12 typed lines and gateway A's reply number.
+
+Decisions:
+
+1. A2 and A3 are done. TechLuddite judged the Luddite Scout reports on 2026-11-27. For `meshtastic/python` the high findings are known advisories for `pyarrow` and `soupsieve` in its `poetry.lock`, with medium ones for `setuptools` and `werkzeug`. Those are development or optional dependencies. D9 is decided: install only the library and its required runtime dependencies, and check that none of those four packages comes with it. Checked: none of the four is in `uv.lock`, and none is installed in the VM's environment.
+2. D10 is decided: for `meshtastic/firmware` the findings are agent tooling files in the source tree, so only the packaged `meshtasticd` binary is installed. The `meshtastic/firmware` and `meshtastic/python` source trees are not cloned, downloaded or opened, on the host or in the VM. The facts below come from this file, from the installed packages' own files and from `meshtasticd --help`.
+3. D11 is decided: both simulated nodes run in the one existing VM `fax-dev`, on different TCP ports, with separate config and data directories. No VM was added.
+4. D12 is decided: Python dependencies stay in `pyproject.toml` and `uv.lock`, and the Meshtastic library is in the dependency group `mesh`. A plain `uv sync --locked` leaves it out. The 156 unit tests pass in the VM with the library not installed.
+5. D13 is decided: `meshtasticd` comes from the `network:Meshtastic:beta` repository for Debian 13 named in finding 2. `setup/meshtasticd.sh` adds that apt source in the VM only, pins the signing key by fingerprint and pins the package version.
+6. D14 is decided: there is no gateway daemon and no service unit yet. The entry points are `python -m faxmesh.outbound --node HOST:PORT <marker>` and `python -m faxmesh.mesh --node HOST:PORT`.
+
+Packages:
+
+7. `uv lock` ran in the VM with uv 0.13.7 and added 27 entries to `uv.lock`. `uv sync --locked --group mesh` installs 13 of them on Linux: `meshtastic` 2.7.11, `bleak` 3.1.0, `dbus-fast` 5.2.0, `protobuf` 7.36.2, `pypubsub` 4.0.7, `pyserial` 3.5, `pyyaml` 6.0.4, `requests` 2.34.2, `certifi` 2026.11.20, `charset-normalizer` 3.5.3, `idna` 3.20, `urllib3` 2.8.0 and `tabulate` 0.9.0. The other 14 are `typing-extensions` and the macOS and Windows dependencies of `bleak` (`pyobjc` and `winrt` packages), which are locked and not installed on Linux.
+8. The repository key has fingerprint `426AA6B0285C2096B70D9FC2528423A469A77D9A`. It is an RSA 4096 key with the user ID "network OBS Project", created on 2025-06-17, and its expiry date read 2027-08-26. It is the key of the whole OBS `network` project, not a key specific to Meshtastic. The fingerprint was read in the VM on 2026-11-27 with `gpg --show-keys` from `Release.key` in the repository on download.opensuse.org, and from the signing key download of the project `network:Meshtastic:beta` on build.opensuse.org. Both gave the same key. openSUSE runs both hosts, so this is a pin on first use, and no source outside openSUSE confirms it.
+9. The script stops before it adds an apt source when the downloaded key does not hold exactly one primary key with that fingerprint. The apt source names the key file with `Signed-By`, so the key signs for no other source. An apt preference gives every package from that host priority -1 except `meshtasticd` at the pinned version. The repository also holds `platformio`, and `apt-cache policy platformio` shows no install candidate.
+10. Installed in the VM: `meshtasticd` `2.7.26.61~obs54e0d8d~beta` for amd64, reported by `meshtasticd --version` as 2.7.26. The repository index lists its SHA256 as `e4638e200c7d9e8be042209c7002c5d732f9fbfb46b9b5b62ac52da53fb9ba3e`. apt installed 60 Debian 13 packages as its dependencies, among them `libsdl2-2.0-0`, `libinput10`, `libulfius2.7t64`, `liborcania2.3`, `libgpiod3`, `libi2c0`, `libusb-1.0-0` and `libyaml-cpp0.8`. The script also installs `gpg` from Debian, 2.4.7-21+deb13u1+b5 here, to read the fingerprint.
+11. The package's install script creates a system user `meshtasticd` and the groups `spi` and `gpio`, and enables and starts `meshtasticd.service` with a default config that looks for radio hardware. `setup/meshtasticd.sh` forbids service starts during the install with a temporary `policy-rc.d`, then disables and masks the unit. Checked after the install: the unit is masked and inactive, and no `meshtasticd` process runs.
+12. The repository keeps only its newest build. The version pin therefore fails once a newer build is published, and the script then installs nothing. `FAXMESH_MESHTASTICD_VERSION` overrides the pin.
+
+What the installed software does:
+
+13. `meshtasticd --sim --hwid <number> --port <port> --fsdir <dir> --config <file>` starts a node with a simulated radio. The node number equals the `--hwid` value, so `--hwid 2712847316` gives node `!a1b2c3d4`. The log line "Activate sim radio" confirms the mode.
+14. `meshtasticd` listens for its TCP API on every address (`0.0.0.0`), and `--help` shows no option to bind one address. The test therefore runs everything in a new network namespace that holds only a loopback interface (`unshare --user --map-root-user --net`). The API port is not reachable from the VM's network, and the nodes have no route to any server. The relay listens on 127.0.0.1 only.
+15. A new node has no LoRa region and no public key. Its MQTT module is off, and it holds the address and the default login of the project's public MQTT server. The firmware puts that address back when it is cleared. `tests/mesh_link/node_config.py` writes MQTT off, MQTT client proxy off, no mesh transport over the network, Bluetooth off and region US, and the test fails unless a second read shows all of them. Writing the settings restarts the node, which ends the process with status 1, and the test starts it again on the same data directory. With a region set the node holds a 32 byte public key.
+16. Findings 3 and 4 hold for this version. A node hands each packet it would transmit to its TCP client as a `SIMULATOR_APP` packet and accepts one from the client as heard on the air. The library's own test harness, `meshtastic/tests/firmware_harness.py` in the installed package, bridges nodes that way inside one Python process. Two gateway programs are separate processes, so that harness does not fit, and `tests/mesh_link/relay.py` is the only TCP client of both nodes. It carries `SIMULATOR_APP` packets across and passes every other API frame between each node and its gateway. The relay asks each node for its configuration once at start, so that the node has a configured client before a gateway connects. Whether a node hands packets to a client that never asked was not tested.
+17. The node refuses text packets from its client that follow each other too fast. A second text packet that started 1.9 seconds after the first was refused (node log: "Rate limit portnum 1"), and one that started 2.6 seconds after passed. The refusal did not reach the library as a reply to that packet, so the sender saw no reply at all. `MeshSender` starts sends at least 3 seconds apart.
+18. Payload size, design question Q2: text payloads of 200 to 228 bytes sent as a direct message with want_ack were delivered unchanged and acknowledged. 233 bytes was refused by the sending node with `TOO_LARGE`, and the library refuses 234 bytes itself. 229 to 232 bytes were not tried. The sending node's log showed these packets with channel hash `0x8`, which is likely channel encryption and not public-key encryption, although node A held node B's public key. The limit for a public-key direct message is therefore still not measured.
+19. For a direct message to a neighbouring node the acknowledgement came back within about one second as a routing reply whose `from` field is the destination node.
+
+The code:
+
+20. `faxmesh.mesh.MeshSender` implements `PacketSender`. It checks the destination with `faxmesh.addressing`, refuses its own node, refuses a payload that is not ASCII or not 1 to 200 bytes, sends with `sendData` on the text port with want_ack, and raises `MeshSendError` on a failure report or after 120 seconds without a reply.
+21. `faxmesh.mesh.MeshReceiver` takes the packet dictionaries the library publishes on `meshtastic.receive.text`. The checks and caps are listed in `docs/design.md`, inbound path steps 1 and 2. A refused packet is counted by reason. An error in the handler is counted and logged and does not reach the library's thread.
+22. `faxmesh.framing.Reassembler` gained the caps: parts per message, unfinished messages per sender and in total, and the size of its record of finished messages.
+23. The sender's node name on the page comes from the node's database, which the sender controls. It is cut to one ASCII line of at most 40 characters and goes only into the TIFF image.
+24. In the step 4 test node B acknowledged each of the three packets, 8 radio packets crossed the relay during the send in one run and 9 in another, and gateway B's page carried `REPLY 2712847315`.
+
+25. Luddite Scout in the CI job read the new `uv.lock` on the pull request for this step: 1 lockfile, 34 unique package versions. The gate passed at fail-on medium with no accepted entries, and the repository has no `.scout-accepted.json`. The job log does not say which advisory data the dependency check read.
+
+Not covered: a real radio and real distance, a public-key direct message, more than one hop, a lost or repeated radio packet (the relay drops none), a message that times out with parts missing on a live node, sending and receiving through one node at the same time, the arm64 and armhf builds of the `meshtasticd` package, airtime and duty-cycle limits, and a real fax machine and ATA.
+
+Open items after step 4:
+
+- O7 is closed. `MeshSender` is the mesh sender.
+- O1, O2, O3, O4, O6 and O8 are unchanged. O5 now also covers the step 4 edits to `docs/design.md`.
+- O9. A gateway daemon that holds the one TCP connection a node allows and uses it for both directions. `python -m faxmesh.outbound --node` and `python -m faxmesh.mesh` each open their own connection, so on one real node the second one to connect ends the first one's session (finding 4). Owner: TechLuddite, to schedule the daemon.
+- O10. Confirm the repository key fingerprint from a source outside openSUSE, or accept the pin on first use. Owner: TechLuddite.
+- O11. The largest text payload for a public-key direct message, on hardware (Q2). Owner: first prototype build.
+- O12. A sender that starts within about 2 seconds of another process's send gets no reply and fails after 120 seconds (item 17). Owner: the gateway daemon work.
+- O13. The `meshtasticd` version pin needs a new value each time the repository publishes a build (item 12). Owner: whoever next runs `setup/meshtasticd.sh` on a fresh machine.
+
 ## Host state left in place
 
 - KVM guest `fax-dev` in pool `vms`, on the libvirt `default` NAT network.
 - ufw rules on `virbr0`: DHCP (`67/udp` from `68/udp`), DNS to `192.168.122.1`, routed deny to `172.20.20.0/24`, routed allow to `br0`.
 - `dnsmasq` 2.93-1 installed. The system `dnsmasq.service` is disabled; libvirt runs its own instance.
 - SSH key `~/.ssh/fax-vm_ed25519` and known-hosts file `~/.ssh/known_hosts.fax-vm`, for the VM only.
+- Prototype step 4 changed nothing on the host. The libvirt `default` network and the VM were started for the work and stopped after it.
+
+## VM state left in place after step 4
+
+- The apt source `/etc/apt/sources.list.d/meshtastic-obs.sources`, the key `/etc/apt/keyrings/meshtastic-obs.gpg` and the preference `/etc/apt/preferences.d/meshtastic-obs`.
+- The packages `meshtasticd`, its 60 Debian dependencies, and `gpg` with its dependencies.
+- The system user `meshtasticd`, the groups `spi` and `gpio`, and the masked unit `meshtasticd.service`.
+- The Python packages of the `mesh` group in the project's `.venv` after a mesh test run. `vm/test.sh` removes them again.

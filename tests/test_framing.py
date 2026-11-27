@@ -76,3 +76,35 @@ def test_part_cap():
 @pytest.mark.parametrize("bad", ["FX1 abc123 3/2\nx", "FX1 abc123 0/2\nx"])
 def test_bad_part_numbers_are_ignored(bad):
     assert Reassembler().add(SENDER, bad, now=0) is None
+
+
+def test_refuses_a_header_with_more_parts_than_the_cap():
+    r = Reassembler()
+    assert r.add(SENDER, "FX1 abc123 1/21\nx", now=0) is None
+    assert r.last_refusal == "header claims more than 20 parts"
+    assert r.pending_count == 0
+    assert Reassembler(max_parts=99).add(SENDER, "FX1 abc123 1/21\nx", now=0) is None
+
+
+def test_unfinished_messages_are_capped():
+    r = Reassembler(max_pending=3, max_pending_per_sender=2)
+    assert r.add(SENDER, "FX1 000001 1/2\na", now=0) is None and r.last_refusal is None
+    r.add(SENDER, "FX1 000002 1/2\na", now=0)
+    r.add(SENDER, "FX1 000003 1/2\na", now=0)
+    assert r.last_refusal == "too many unfinished messages from one sender"
+    r.add(SENDER + 1, "FX1 000001 1/2\na", now=0)
+    r.add(SENDER + 2, "FX1 000001 1/2\na", now=0)
+    assert r.last_refusal == "too many unfinished messages"
+    assert r.pending_count == 3
+    # A part of a stored message is still taken, and expiry frees the slots.
+    assert r.add(SENDER, "FX1 000001 2/2\nb", now=0).text == "ab"
+    assert len(r.expire(now=600)) == 2
+    assert r.add(SENDER + 2, "FX1 000001 1/2\na", now=600) is None and r.last_refusal is None
+
+
+def test_the_record_of_finished_messages_is_capped():
+    r = Reassembler(max_done=2)
+    for i in range(3):
+        assert r.add(SENDER, f"FX1 00000{i} 1/1\nx", now=0) is not None
+    assert r.add(SENDER, "FX1 000002 1/1\nx", now=1) is None      # still remembered
+    assert r.add(SENDER, "FX1 000000 1/1\nx", now=1) is not None  # the oldest was dropped

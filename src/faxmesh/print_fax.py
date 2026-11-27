@@ -7,8 +7,9 @@ at it. Asterisk's pbx_spool module reads the call file, calls the fax
 machine endpoint and runs the [to-fax] context in asterisk/extensions.conf,
 which sends the TIFF with SendFAX.
 
-Nothing here talks to a Meshtastic node. The mesh receive side calls
-queue_message() with each Message it gets from the Reassembler.
+Nothing here talks to a Meshtastic node. The mesh receive side,
+faxmesh.mesh, calls queue_message() with each Message it gets from the
+Reassembler.
 
 The call file holds only values built in this module: fixed keywords,
 integers and the TIFF path. The message text and the sender name go into
