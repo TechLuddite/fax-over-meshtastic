@@ -22,9 +22,22 @@ This tests the real firmware and the real Meshtastic Python library, with only t
 
 ## Open before building
 
-- D1. How the gateway gets Asterisk. Recommendation: build Asterisk 22 LTS from a pinned, checksum-verified source release in the setup script, so the same script works on the Pi. The alternative is the Debian sid package on Debian 13, which mixes releases. Owner: TechLuddite.
-- A1. Run Luddite Scout on `meshtastic/firmware` before installing `meshtasticd`. Owner: the agent at the next session.
 - A2. Review the full Scout report for `meshtastic/python` (9 high, 14 medium known-advisory findings in its locked versions, 1 medium workspace-settings finding): `python3 -I -S ~/Projects/Public/Luddite-Scout/bin/scout meshtastic/python`. Owner: TechLuddite.
+
+## Prototype step 1, 2026-11-27
+
+Status: written by an AI agent, not human reviewed.
+
+1. D1 is decided: `setup/asterisk.sh` builds Asterisk 22 LTS from a pinned source release. The pin is 22.12.0, SHA256 `f8b2ba98aac6c4ff3376bc0a2868bea6ed577ca684efb7ec739ae6e8ce6e35e2`, as published in `asterisk-22.12.0.sha256` and `asterisk-22-current.sha256` on the Asterisk download site on 2026-11-27.
+2. The release also has a detached GPG signature. The script does not check it. The signature names key fingerprint `F2FC93DB7587BD1FB49E045A5D984BE337191CE7`, and no second official source was found to confirm that this is the project's release key.
+3. The Asterisk build bundles pjproject 2.17 and downloads it separately. The project publishes only an MD5 for it, inside the Asterisk tarball. The script pins a SHA256 computed from a download whose MD5 matched.
+4. Debian 13 has no `libpjproject-dev` package, so the bundled pjproject is the only option without another source build. SpanDSP comes from Debian 13 as `libspandsp-dev` 0.0.6.
+5. `res_pjsip` does not load unless `res_geolocation` and `res_statsd` are also built, so the module list includes them.
+6. `vm/test-fax.sh` passes in the `fax-dev` VM. Asterisk calls its own ten-digit number over loopback SIP, sends a two-page TIFF from `faxmesh.render` with SendFAX as G.711 u-law audio, and ReceiveFAX writes a two-page Group 3 TIFF, 1728 pixels wide, with status `SUCCESS`. T.38 is not built.
+7. SendFAX accepted Pillow's Group 4 output unchanged for that two-page file. This answers the open note at the top of `src/faxmesh/render.py` for one file. Sending to a real machine is still prototype step 2.
+8. Not covered: a real fax machine, a real ATA, ATA registration or authentication, a system service for Asterisk, and the Raspberry Pi build. The setup script has only run on amd64.
+9. A1 is done. Luddite Scout 0.4.0 in agent mode on `meshtastic/firmware` at commit `eb99f95814128956ec6e708ecde9bf564fd93efb` reports highest severity high: 2 high (`S2.hooks`, `S2.mcp-local-program`), 7 medium (5 in S2 agent instruction files, 1 `S3.hidden-in-file`, 1 `S6.direnv`) and 48 low. The high findings are in agent tooling files in the source tree. `meshtasticd` is not installed yet. The same scan on `asterisk/asterisk` at commit `cfb0aa2a84a2c78a64c8764b213bfd0623975596` reports highest severity medium: 1 medium (`S3.hidden-in-file`) and 7 low.
+10. A3. Review the full Scout report for `meshtastic/firmware` before an agent opens a checkout of it: `python3 -I -S ~/Projects/Public/Luddite-Scout/bin/scout meshtastic/firmware`. Owner: TechLuddite.
 
 ## Host state left in place
 
