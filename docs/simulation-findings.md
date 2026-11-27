@@ -39,6 +39,29 @@ Status: written by an AI agent, not human reviewed.
 9. A1 is done. Luddite Scout 0.4.0 in agent mode on `meshtastic/firmware` at commit `eb99f95814128956ec6e708ecde9bf564fd93efb` reports highest severity high: 2 high (`S2.hooks`, `S2.mcp-local-program`), 7 medium (5 in S2 agent instruction files, 1 `S3.hidden-in-file`, 1 `S6.direnv`) and 48 low. The high findings are in agent tooling files in the source tree. `meshtasticd` is not installed yet. The same scan on `asterisk/asterisk` at commit `cfb0aa2a84a2c78a64c8764b213bfd0623975596` reports highest severity medium: 1 medium (`S3.hidden-in-file`) and 7 low.
 10. A3. Review the full Scout report for `meshtastic/firmware` before an agent opens a checkout of it: `python3 -I -S ~/Projects/Public/Luddite-Scout/bin/scout meshtastic/firmware`. Owner: TechLuddite.
 
+## Prototype step 2, 2026-11-27
+
+Status: written by an AI agent, not human reviewed. D2, D3 and D4 were decided by TechLuddite on 2026-11-27.
+
+1. D2 is decided: the gateway starts a fax call by writing an Asterisk call file into the outgoing spool, which `pbx_spool` reads. AMI is not used. The repository installs no `manager.conf`, and the gateway log in the test reports that AMI found no configuration.
+2. D3 is decided: the fax machine endpoint stays identified by source address. The repository holds no password or secret. Registration with a secret waits for a real ATA.
+3. D4 is decided: this step installs neither `meshtasticd` nor the Meshtastic Python library, because A2 and A3 are still open. `faxmesh.print_fax.queue_fax()` takes a sender node number and message text. `queue_message()` takes a `Message` from `faxmesh.framing.Reassembler`. The mesh receive side attaches there later.
+4. `setup/asterisk.sh` adds one module, `pbx_spool`. It now rebuilds when a module in its list is not installed. The rebuild in `fax-dev` used the two source tarballs cached by step 1, with unchanged SHA256 values, and downloaded no new source. `apt-get` refreshed its package indexes and installed no package.
+5. `vm/test-fax.sh` passes both tests in the `fax-dev` VM. In the step 2 test, `python -m faxmesh.print_fax` renders a two-page message and renames a call file into the gateway's `outgoing` directory. The gateway calls `PJSIP/fax-machine` at the contact in `asterisk/pjsip.conf`, and the `[to-fax]` context sends the TIFF with SendFAX as G.711 u-law audio. A second Asterisk instance on `127.0.0.1:5061` answers and runs ReceiveFAX. Both sides report status `SUCCESS` with two pages, and the received file is a two-page Group 3 TIFF, 1728 by 2156 pixels.
+6. The sending side reports `status=SUCCESS` together with `error=HANGUP`. The receiving side hangs up after the last page, and the page count and the received file match. This is recorded as an observation, and the cause of the `HANGUP` value was not traced in the SpanDSP or `res_fax` source.
+7. The call file holds fixed keywords, integers and the TIFF path. Message text and the sender name go only into the TIFF image. A unit test checks that text containing call file keywords adds no line to the call file.
+8. `pbx_spool` deletes the call file when the call is answered (`pbx/pbx_spool.c` in 22.12.0, "Call completed"). It retries only calls that are not answered. The call file asks for five retries, 120 seconds apart. A fax that fails after the answer is not retried.
+9. `pbx_spool` rewrites the call file between retries and deletes it at the end. The Asterisk process therefore needs write access to the file and to the `outgoing` directory. In the test, one user runs both programs.
+10. Not covered: a real fax machine, a real ATA and its contact address, a busy or unanswered machine, retry after a failed send, and the Raspberry Pi build.
+
+Open items after step 2:
+
+- O1. A systemd unit and a service user for Asterisk. The test did not need them, so none were added. The spool directories that `setup/asterisk.sh` creates are owned by root, and the user that runs the gateway daemon and the user that runs Asterisk must both be able to write there. Owner: TechLuddite, to decide the user layout.
+- O2. Nothing deletes a TIFF from `fax-out` after it is sent. Design risk R4 asks for a purge schedule. Owner: the gateway daemon work in step 3.
+- O3. Retrying a fax that fails after the machine answers. Owner: the gateway daemon work in step 3.
+- O4. The `[fax-machine]` AOR contact and the identify address in `asterisk/pjsip.conf` are simulation values. Owner: first prototype build with an ATA.
+- O5. The edits to `docs/design.md` on 2026-11-27 are not in the Substrata document it was copied from. Owner: TechLuddite.
+
 ## Host state left in place
 
 - KVM guest `fax-dev` in pool `vms`, on the libvirt `default` NAT network.

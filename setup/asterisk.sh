@@ -3,13 +3,14 @@
 #
 # Input: a pinned Asterisk source release and a pinned pjproject tarball,
 # each checked against a SHA256 below before anything is unpacked.
-# Output: Asterisk in /usr with only the modules that fax receive over SIP
-# needs, the config from asterisk/ in /etc/asterisk, and the fax spool
-# directory. It does not create a service or start Asterisk.
+# Output: Asterisk in /usr with only the modules that fax receive and fax
+# send over SIP need, the config from asterisk/ in /etc/asterisk, and the fax
+# spool directories. It does not create a service or start Asterisk.
 #
 # Run as a normal user with sudo rights. Safe to run again: the build is
-# skipped when the installed version already matches the pin, and the config
-# is copied every time. Set FAXMESH_REBUILD=1 to force a build.
+# skipped when the installed version matches the pin and every module in
+# MODULES is installed, and the config is copied every time. Set
+# FAXMESH_REBUILD=1 to force a build.
 set -euo pipefail
 
 ASTERISK_VERSION=22.12.0
@@ -28,7 +29,8 @@ PJPROJECT_SHA256=04b2eb1f0f01aa0ad1945b167171843448a51aa6b7c3e806496d434f13a112b
 PJPROJECT_URL=https://raw.githubusercontent.com/asterisk/third-party/master/pjproject/$PJPROJECT_VERSION/pjproject-$PJPROJECT_VERSION.tar.bz2
 
 BUILD_DIR=${FAXMESH_BUILD_DIR:-$HOME/.cache/faxmesh-build}
-SPOOL_DIR=/var/spool/asterisk/fax
+SPOOL_DIR=/var/spool/asterisk
+MODULE_DIR=/usr/lib/asterisk/modules
 ASTERISK=/usr/sbin/asterisk   # not on PATH for a normal user on Debian
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -42,6 +44,7 @@ MODULES=(
   res_fax res_fax_spandsp
   codec_ulaw codec_alaw
   pbx_config app_verbose res_clioriginate
+  pbx_spool                             # reads call files from <spool>/outgoing
 )
 
 [ "$(id -u)" -ne 0 ] || { echo "run as a normal user with sudo rights, not as root" >&2; exit 1; }
@@ -60,13 +63,23 @@ installed_version() {
   [ -x "$ASTERISK" ] && "$ASTERISK" -V | awk '{print $2}' || true
 }
 
+# True when every module in MODULES is installed. A module added to the list
+# after an earlier run makes this false, and the script builds again.
+modules_installed() {
+  local module
+  for module in "${MODULES[@]}"; do
+    [ -f "$MODULE_DIR/$module.so" ] || return 1
+  done
+}
+
 sudo apt-get update --quiet
 sudo DEBIAN_FRONTEND=noninteractive apt-get install --quiet --yes --no-install-recommends \
   build-essential bzip2 ca-certificates curl patch pkg-config \
   libedit-dev libjansson-dev libsqlite3-dev libssl-dev libxml2-dev libxslt1-dev uuid-dev \
   libspandsp-dev libtiff-dev
 
-if [ "$(installed_version)" != "$ASTERISK_VERSION" ] || [ -n "${FAXMESH_REBUILD:-}" ]; then
+if [ "$(installed_version)" != "$ASTERISK_VERSION" ] || ! modules_installed \
+   || [ -n "${FAXMESH_REBUILD:-}" ]; then
   mkdir -p "$BUILD_DIR/externals"
   fetch "$ASTERISK_URL" "$ASTERISK_SHA256" "$BUILD_DIR/asterisk-$ASTERISK_VERSION.tar.gz"
   fetch "$PJPROJECT_URL" "$PJPROJECT_SHA256" \
@@ -100,6 +113,9 @@ fi
 
 sudo install -d -m 0755 /etc/asterisk
 sudo install -m 0644 "$here"/../asterisk/*.conf /etc/asterisk/
-sudo install -d -m 0755 "$SPOOL_DIR"
+# fax: received TIFFs. fax-out: TIFFs to send. outgoing: call files, read by
+# pbx_spool. tmp: where a call file is written before it is renamed into
+# outgoing. All four must be on one filesystem.
+sudo install -d -m 0755 "$SPOOL_DIR"/{fax,fax-out,outgoing,tmp}
 
 echo "installed: $("$ASTERISK" -V)"
