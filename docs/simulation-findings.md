@@ -62,6 +62,34 @@ Open items after step 2:
 - O4. The `[fax-machine]` AOR contact and the identify address in `asterisk/pjsip.conf` are simulation values. Owner: first prototype build with an ATA.
 - O5. The edits to `docs/design.md` on 2026-11-27 are not in the Substrata document it was copied from. Owner: TechLuddite.
 
+## Prototype step 3, 2026-11-27
+
+Status: written by an AI agent, not human reviewed. D5, D6, D7 and D8 were decided by TechLuddite on 2026-11-27.
+
+1. D5 is decided: this step installs neither `meshtasticd` nor the Meshtastic Python library, because A2 and A3 are still open. The mesh send is behind the `PacketSender` interface in `faxmesh.outbound`: one method, `send(dest, payload)`, called once per packet. `OutboxSender` is the only implementation. It writes each packet to `<outbox>/<ten-digit destination>-<batch>-<sequence>.pkt` under a `.part` name, syncs it and renames it.
+2. D6 is decided: Asterisk reports a finished fax by writing a marker file beside the TIFF with the dial plan function `FILE()` from `func_env`. `System()`, AGI and the manager interface are not used. `app_system` and `res_agi` are not built, and the step 3 test fails if either is loaded.
+3. `FILE()` can create a new file from the dial plan. Source read in the guest: `funcs/func_env.c` in 22.12.0. `file_write()` opens the file with `fopen(filename, "w")` when no offset, length or append option is given, and the function is registered with `ast_custom_function_register_escalating(&file_function, AST_CFE_BOTH)`. Its documentation says that with `live_dangerously` set to `no` it runs only from the dial plan and not from external protocols. The step 3 test then confirmed it: the marker appeared with the expected line. The fallback to `app_system` was not needed.
+4. The marker is one line: `FXM1 dial=<ten digits> status=<FAXOPT status> pages=<FAXOPT pages> tiff=<digits>-<channel unique ID>.tif end`. The digits come from an extension that matched `_XXXXXXXXXX`. The `h` extension writes the marker, because the caller hangs up after the last page and the priority after ReceiveFAX is not reached. No marker is written when the fax status is empty.
+5. `FILE()` writes the line in place, not by rename. The line therefore ends with the word `end`, and `faxmesh.outbound.read_marker()` refuses a marker that does not match the whole pattern. It also requires the TIFF name to be the marker's own name with `.tif`, so a marker cannot name a file in another directory.
+6. D7 is decided: OCR is Tesseract from the Debian 13 package, English only, with no Python OCR package. `setup/ocr.sh` pins `tesseract-ocr` and `libtesseract5` to 5.5.0-1+b1, and `tesseract-ocr-eng` and `tesseract-ocr-osd` to 1:4.1.0-2. Those are the versions Debian 13.7 on amd64 resolved in `fax-dev` on 2026-11-27. `tesseract-ocr-osd` is not used and is installed because `tesseract-ocr` depends on it. The `+b1` suffix marks a rebuild for one architecture, so Raspberry Pi OS on arm64 can need a different value. `FAXMESH_TESSERACT_VERSION` and `FAXMESH_TESSDATA_VERSION` override the pins.
+7. `faxmesh.ocr` starts `tesseract stdin stdout -l eng --dpi 204` once per page with an argument list and no shell. The page goes in as a PNG on standard input, so no file name from the fax reaches the command. Limits: 10 pages, 20 million pixels per page, 60 seconds per page, 20,000 characters of output per page. `faxmesh.outbound` adds: a marker of at most 256 bytes, a TIFF of at most 20 MB that is a regular file, and text that fits 20 packets. A fax over any limit is refused whole.
+8. A page in standard mode (204 by 98 dpi) has its rows repeated before OCR so that letters keep their shape. A unit test checks the resize. No standard mode fax has been through Tesseract.
+9. D8 is decided: there is no gateway daemon yet. `process_fax()` and `python -m faxmesh.outbound <marker>` process one finished fax.
+10. `setup/asterisk.sh` adds one module, `func_env`. The rebuild in `fax-dev` used the two cached source tarballs with unchanged SHA256 values and downloaded no new source. It also creates `<spool>/mesh-out`. Both setup scripts now pass `DPkg::Lock::Timeout=300` to `apt-get install`, because `unattended-upgrades` held the dpkg lock in the guest during one run and the script failed.
+11. `vm/test-fax.sh` passes all three tests in the `fax-dev` VM. In the step 3 test a two-page fax of 441 typed characters is sent to the gateway over loopback SIP as G.711 u-law audio. ReceiveFAX reports `SUCCESS` with two pages, the marker holds the expected line, and `python -m faxmesh.outbound` writes three packet files, the largest 197 bytes. The packets reassemble with `faxmesh.framing.Reassembler` to text equal to the typed text after `faxmesh.text.clean` on both sides: similarity 1.0000, an exact match.
+12. That accuracy is for pages drawn by the test in DejaVu Sans Mono at 32 pixels and faxed in fine mode with no line noise. It says nothing about a scanned page, another font, handwriting or standard mode.
+13. Not covered: a real fax machine and ATA, a failed or abandoned fax call (the marker for those is covered only by unit tests of the reader), a Meshtastic node, and the Raspberry Pi build.
+
+Open items after step 3:
+
+- O1 is still open. A systemd unit and a service user for Asterisk. The gateway user must now also read `<spool>/fax` and write `<spool>/mesh-out`. Owner: TechLuddite, to decide the user layout.
+- O2 is still open and wider. Nothing deletes a TIFF from `fax-out` after it is sent. Nothing deletes or marks a received TIFF, its marker or a packet file after processing, so running the command twice on one marker writes the packets twice under a new message ID. Owner: the gateway daemon work.
+- O3 is still open and wider. Retrying a fax that fails after the machine answers. Retrying after a failed mesh send: an error from the send interface part way through a message leaves the earlier packets sent. Owner: the gateway daemon work.
+- O4 and O5 are unchanged. O5 now also covers the step 3 edits to `docs/design.md`.
+- O6. The sender of a refused fax (too many pages, too much text, no text, a digit string that is not a node) gets no notice. Owner: TechLuddite, to decide whether the gateway faxes an error page back.
+- O7. A mesh sender that implements `PacketSender` with a Meshtastic node. Blocked on A2 and A3. Owner: TechLuddite.
+- O8. The Tesseract package version on Raspberry Pi OS arm64. Owner: first prototype build.
+
 ## Host state left in place
 
 - KVM guest `fax-dev` in pool `vms`, on the libvirt `default` NAT network.
