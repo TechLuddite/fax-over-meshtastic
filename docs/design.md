@@ -1,4 +1,4 @@
-<!-- Copied from Substrata document "Fax over Meshtastic: technical design" (path design/technical-write-up, revision 2) on 2026-11-09. Status there: draft, not human reviewed. -->
+<!-- Copied from Substrata document "Fax over Meshtastic: technical design" (path design/technical-write-up, revision 2) on 2026-11-09. Status there: draft, not human reviewed. Edited here on 2026-11-27 after prototype step 2: inbound path steps 4 and 5, and risk R6. Those edits are not in Substrata. -->
 
 # Fax over Meshtastic: technical design
 
@@ -64,8 +64,8 @@ A directory card listing each gateway's dial number would be printed beside each
 1. The daemon subscribes to received text packets addressed to its node.
 2. It reassembles multi-part messages by sender and message ID, and drops duplicate parts, including retransmits that arrive after the message completed. Any message that stays incomplete after a timeout is printed with `[part N of M missing]` in place of each gap.
 3. It renders the text to a fax TIFF: 1-bit, Group 4, 1728 pixels wide, 204×196 dpi (fine mode). Each page header carries the sender's node name and ID, a `REPLY` line with the sender's ten-digit dial number, the time, the message ID and the page number. A header too long for the page wraps onto further lines rather than being cut.
-4. The daemon writes an Asterisk call file that dials the ATA extension and runs SendFAX.
-5. If the machine is busy or doesn't answer, the daemon retries on a backoff.
+4. The daemon writes an Asterisk call file that dials the fax machine endpoint and runs SendFAX. Decided on 2026-11-27: the trigger is a call file in Asterisk's outgoing spool, read by `pbx_spool`. AMI is not used, so no manager network interface is opened. `faxmesh.print_fax` writes the file elsewhere and renames it into the spool.
+5. If the machine is busy or doesn't answer, Asterisk retries from the call file: five retries, 120 seconds apart. That is a fixed interval, not a backoff. Asterisk deletes the call file once the call is answered, so a fax that fails after the answer is not retried. Retrying those is open.
 
 This path also accepts plain direct messages from any Meshtastic app user. That gives a "text to paper" service with no fax machine needed at the sending end. A text packet that doesn't start with a valid `FX1` header is treated as one of these.
 
@@ -76,7 +76,7 @@ This path also accepts plain direct messages from any Meshtastic app user. That 
 - R3, delivery confidence. Meshtastic ACKs confirm delivery per packet, hop by hop. They don't confirm the end-to-end message. The daemon needs its own reassembly and receipt logic.
 - R4, privacy. Fax content sits in plain text on both gateways and crosses the mesh. Use direct messages, which newer firmware encrypts with public keys (likely; confirm which firmware version added this). Also purge the gateway files on a schedule.
 - R5, local fax reliability over G.711. On a quiet LAN this is usually fine. If it isn't, enable T.38 between the ATA and Asterisk.
-- R6, TIFF compatibility with SendFAX. The renderer writes Group 4 TIFFs with Pillow. Whether SpanDSP's SendFAX accepts them without conversion is unverified and gets settled in prototype step 2.
+- R6, TIFF compatibility with SendFAX. The renderer writes Group 4 TIFFs with Pillow. SpanDSP's SendFAX accepted them without conversion for the two-page files in the prototype step 1 and step 2 tests on 2026-11-27, sent to Asterisk's ReceiveFAX. A real fax machine is not verified.
 
 ## Open questions
 

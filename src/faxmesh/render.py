@@ -1,8 +1,10 @@
 """Render message text to a multi-page fax TIFF.
 
 Output: 1-bit, CCITT Group 4, 1728 pixels wide, 204 x 196 dpi (fine mode),
-one image per page. Whether SpanDSP's SendFAX accepts Pillow's Group 4
-output unchanged is unverified until prototype step 2 in docs/design.md.
+one image per page. SpanDSP's SendFAX accepted Pillow's Group 4 output
+unchanged for one two-page file in the prototype step 1 test
+(tests/fax_receive/run.sh, 2026-11-27). Other files and a real fax machine
+are not verified.
 """
 
 import textwrap
