@@ -9,9 +9,9 @@ Steps: read and check the marker, take the destination from the dialled
 digits (faxmesh.addressing), OCR each page (faxmesh.ocr), clean the text
 (faxmesh.text), split it (faxmesh.framing), send each part.
 
-Nothing here talks to a Meshtastic node. OutboxSender, the only
-PacketSender so far, writes each packet to a file. A sender that drives a
-node takes its place later.
+Nothing in this module talks to a Meshtastic node. OutboxSender writes each
+packet to a file. faxmesh.mesh.MeshSender sends each packet through a node,
+and the --node option of the command line selects it.
 
 The marker is the only thing this module reads from Asterisk. Its one line
 must match a fixed pattern, and the TIFF it names must be the file with the
@@ -177,16 +177,40 @@ def process_fax(marker_path: Path, sender: PacketSender, *,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="OCR one received fax and write its text as mesh packets to the outbox.")
+        description="OCR one received fax and write its text as mesh packets to the "
+                    "outbox, or send them through a Meshtastic node with --node.")
     parser.add_argument("marker", type=Path,
                         help=f"the {MARKER_SUFFIX} file Asterisk wrote beside the TIFF")
     parser.add_argument("--outbox", type=Path, default=DEFAULT_OUTBOX,
                         help=f"directory for the packet files (default {DEFAULT_OUTBOX})")
+    parser.add_argument("--node", metavar="HOST:PORT",
+                        help="send the packets through the Meshtastic node at this TCP "
+                             "address and write no packet files")
     args = parser.parse_args(argv)
-    sent = process_fax(args.marker, OutboxSender(args.outbox))
-    print(f"wrote {sent.parts} packets for node {node_num_to_dial(sent.dest)} "
-          f"({node_num_to_id(sent.dest)}) to {args.outbox}: msg {sent.msg_id}, "
-          f"{sent.pages} pages, {sent.chars} characters")
+    if args.node is None:
+        sent = process_fax(args.marker, OutboxSender(args.outbox))
+        print(f"wrote {sent.parts} packets for node {node_num_to_dial(sent.dest)} "
+              f"({node_num_to_id(sent.dest)}) to {args.outbox}: msg {sent.msg_id}, "
+              f"{sent.pages} pages, {sent.chars} characters")
+        return 0
+
+    # Imported here so that the outbox path needs no Meshtastic library.
+    from . import mesh
+    try:
+        host, port = mesh.parse_node(args.node)
+    except argparse.ArgumentTypeError as error:
+        parser.error(str(error))
+    interface = mesh.connect(host, port)
+    try:
+        mesh_sender = mesh.MeshSender(interface)
+        sent = process_fax(args.marker, mesh_sender)
+    finally:
+        interface.close()
+    print(f"sent {sent.parts} packets to node {node_num_to_dial(sent.dest)} "
+          f"({node_num_to_id(sent.dest)}) through {host}:{port}: msg {sent.msg_id}, "
+          f"{sent.pages} pages, {sent.chars} characters, "
+          f"{mesh_sender.acked} acknowledged by the destination, "
+          f"{mesh_sender.implicit_acks} by another node")
     return 0
 
 
