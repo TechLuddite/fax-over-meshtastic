@@ -1,4 +1,4 @@
-<!-- Copied from Substrata document "Fax over Meshtastic: technical design" (path design/technical-write-up, revision 2) on 2026-11-09. Status there: draft, not human reviewed. Edited here on 2026-11-27 after prototype step 2: inbound path steps 4 and 5, and risk R6. Those edits are not in Substrata. -->
+<!-- Copied from Substrata document "Fax over Meshtastic: technical design" (path design/technical-write-up, revision 2) on 2026-11-09. Status there: draft, not human reviewed. Edited here on 2026-11-27 after prototype step 2: inbound path steps 4 and 5, and risk R6. Edited again on 2026-11-27 after prototype step 3: outbound path steps 1, 2, 5 and 6, and risk R1. Those edits are not in Substrata. -->
 
 # Fax over Meshtastic: technical design
 
@@ -51,12 +51,12 @@ A directory card listing each gateway's dial number would be printed beside each
 
 ## Outbound path: fax to mesh
 
-1. The fax machine calls the gateway, and Asterisk saves the received pages as a TIFF.
-2. The daemon splits the pages and runs Tesseract OCR on each one.
+1. The fax machine calls the gateway, and Asterisk saves the received pages as a TIFF. Decided on 2026-11-27: when the call ends, the dial plan writes a marker file beside the TIFF with the `FILE()` function from `func_env`. The marker holds the dialled digits, the fax status, the page count and the TIFF name. The daemon reads a TIFF only when its marker exists and the status is `SUCCESS`. Asterisk is built without `System()` and AGI, so the dial plan cannot run a program. The manager interface stays unconfigured.
+2. The daemon splits the pages and runs Tesseract OCR on each one. Decided on 2026-11-27: OCR is the `tesseract` program from the Debian 13 package, English only, started with an argument list and no shell. `faxmesh.ocr` refuses a fax of more than 10 pages and stops Tesseract after 60 seconds on one page.
 3. The text is cleaned up: whitespace collapsed, non-ASCII characters removed or transliterated.
 4. Each part gets a header line `FX1 <message ID, 6 hex> <part>/<total>`. The source node is not in the header, because the receiver reads it from the packet's `from` field.
-5. The text is split into parts of at most 200 bytes including the header, breaking after a space or newline where one exists. See Q2 for where 200 comes from.
-6. Each part is sent as a direct message to the destination node, with want_ack set.
+5. The text is split into parts of at most 200 bytes including the header, breaking after a space or newline where one exists. See Q2 for where 200 comes from. A fax whose text needs more than 20 parts (risk R2) is refused whole and nothing is sent. Telling the sender about a refused fax is open.
+6. Each part is sent as a direct message to the destination node, with want_ack set. Decided on 2026-11-27: the send is behind a small interface in `faxmesh.outbound`. Its only implementation so far writes each part to a file in an outbox folder. No Meshtastic software is installed.
 7. Optionally, the daemon faxes a one-page delivery receipt back to the sender once all the ACKs arrive.
 
 ## Inbound path: mesh to fax
@@ -71,7 +71,7 @@ This path also accepts plain direct messages from any Meshtastic app user. That 
 
 ## Risks
 
-- R1, OCR accuracy. Standard fax resolution (204×98) gives poor OCR. The mitigation is to tell senders to use fine mode and typed text in a large, plain font. Handwriting will mostly fail. The original TIFF can be kept locally for audit. An observation from 2026-11-08: Tesseract read the hex node ID `!a1b2c3d4` on a rendered page as `!alb2c3d4`, while the decimal dial number read back correctly. Anything a recipient needs to copy or OCR from a page, such as the reply address, should therefore be printed in digits.
+- R1, OCR accuracy. Standard fax resolution (204×98) gives poor OCR. The mitigation is to tell senders to use fine mode and typed text in a large, plain font. Handwriting will mostly fail. The original TIFF can be kept locally for audit. An observation from 2026-11-08: Tesseract read the hex node ID `!a1b2c3d4` on a rendered page as `!alb2c3d4`, while the decimal dial number read back correctly. Anything a recipient needs to copy or OCR from a page, such as the reply address, should therefore be printed in digits. An observation from 2026-11-27: two typed pages of 441 characters, drawn in a 32 pixel monospaced font and faxed in fine mode over loopback SIP, came back from Tesseract 5.5.0 with every character correct. That is one clean rendered fax, not a scanned page from a real machine.
 - R2, airtime. LoRa throughput is low, and some regions enforce duty-cycle limits, for example in the EU 868 MHz bands. A full page of text is about ten packets, and on a busy mesh that is a noticeable load. The mitigation is a per-message cap, set to 20 parts by default (about two pages).
 - R3, delivery confidence. Meshtastic ACKs confirm delivery per packet, hop by hop. They don't confirm the end-to-end message. The daemon needs its own reassembly and receipt logic.
 - R4, privacy. Fax content sits in plain text on both gateways and crosses the mesh. Use direct messages, which newer firmware encrypts with public keys (likely; confirm which firmware version added this). Also purge the gateway files on a schedule.

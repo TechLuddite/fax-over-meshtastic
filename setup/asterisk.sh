@@ -4,7 +4,7 @@
 # Input: a pinned Asterisk source release and a pinned pjproject tarball,
 # each checked against a SHA256 below before anything is unpacked.
 # Output: Asterisk in /usr with only the modules that fax receive and fax
-# send over SIP need, the config from asterisk/ in /etc/asterisk, and the fax
+# send over SIP need, the config from asterisk/ in /etc/asterisk, and the
 # spool directories. It does not create a service or start Asterisk.
 #
 # Run as a normal user with sudo rights. Safe to run again: the build is
@@ -45,6 +45,7 @@ MODULES=(
   codec_ulaw codec_alaw
   pbx_config app_verbose res_clioriginate
   pbx_spool                             # reads call files from <spool>/outgoing
+  func_env                              # FILE(), writes the fax marker file
 )
 
 [ "$(id -u)" -ne 0 ] || { echo "run as a normal user with sudo rights, not as root" >&2; exit 1; }
@@ -73,7 +74,10 @@ modules_installed() {
 }
 
 sudo apt-get update --quiet
+# Wait up to five minutes for another apt or dpkg run, such as
+# unattended-upgrades, to release its lock.
 sudo DEBIAN_FRONTEND=noninteractive apt-get install --quiet --yes --no-install-recommends \
+  -o DPkg::Lock::Timeout=300 \
   build-essential bzip2 ca-certificates curl patch pkg-config \
   libedit-dev libjansson-dev libsqlite3-dev libssl-dev libxml2-dev libxslt1-dev uuid-dev \
   libspandsp-dev libtiff-dev
@@ -115,7 +119,8 @@ sudo install -d -m 0755 /etc/asterisk
 sudo install -m 0644 "$here"/../asterisk/*.conf /etc/asterisk/
 # fax: received TIFFs. fax-out: TIFFs to send. outgoing: call files, read by
 # pbx_spool. tmp: where a call file is written before it is renamed into
-# outgoing. All four must be on one filesystem.
-sudo install -d -m 0755 "$SPOOL_DIR"/{fax,fax-out,outgoing,tmp}
+# outgoing. Those four must be on one filesystem. mesh-out: packet files
+# written by faxmesh.outbound.
+sudo install -d -m 0755 "$SPOOL_DIR"/{fax,fax-out,outgoing,tmp,mesh-out}
 
 echo "installed: $("$ASTERISK" -V)"
