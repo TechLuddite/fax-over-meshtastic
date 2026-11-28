@@ -6,6 +6,8 @@ No PSTN line is used. The only calls are between each fax machine and its own ga
 
 Status: idea stage. The technical design is a draft and has not been reviewed.
 
+**Not tested on hardware.** Every test so far ran in simulation inside a virtual machine: simulated `meshtasticd` nodes with simulated radios, and Asterisk instances that stand in for the fax machines. Nothing has run on a real radio, a real analogue telephone adapter or a real fax machine. `docs/untested-on-hardware.md` lists what is untested.
+
 Prototype order:
 
 1. Asterisk receives a fax from the local machine into a TIFF. Passing in simulation since 2026-11-27 (see Development). Not yet tried with a real fax machine and ATA.
@@ -61,7 +63,7 @@ After a restart:
 - An inbox entry records the time before `print_fax` is called. When that time is present after a restart and `<spool>/fax-out` holds a TIFF for the sender written since then, the message counts as queued and is not queued again.
 - A job file that cannot be read fails the fax. It is moved to `failed` and is not sent again.
 
-The daemon exits with status 1 when the connection to the node ends or cannot be opened, and systemd starts it again after 10 seconds.
+The daemon exits with status 1 when the connection to the node ends or cannot be opened, and systemd starts it again after 10 seconds. Decided by TechLuddite on 2026-11-27: this stays, and the daemon does not reconnect inside the process.
 
 Known limits:
 
@@ -82,7 +84,7 @@ Both users are members of the group `faxspool`. The spool directories `fax`, `fa
 
 Both units set `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, the kernel and control group protections, `RestrictAddressFamilies`, `RestrictNamespaces`, `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality` and `SystemCallArchitectures=native`. Asterisk may write `/run/asterisk`, `/var/lib/asterisk`, `/var/log/asterisk` and `/var/spool/asterisk`. The daemon may write `/var/lib/faxmesh` and `/var/spool/asterisk`. The daemon has an empty capability set and may open network connections only to this machine (`IPAddressAllow=localhost`). A node at another address needs that address added to the unit.
 
-Asterisk keeps one capability, `CAP_FOWNER`. `pbx_spool` sets the modification time of a call file to the time of the next attempt, and the kernel allows that only to the file's owner or to a process with `CAP_FOWNER`. The daemon owns the call files. Without the capability Asterisk logged `Unable to set utime` for the call file in the step 5 test.
+Asterisk keeps one capability, `CAP_FOWNER`. `pbx_spool` sets the modification time of a call file to the time of the next attempt, and the kernel allows that only to the file's owner or to a process with `CAP_FOWNER`. The daemon owns the call files. Without the capability Asterisk logged `Unable to set utime` for the call file in the step 5 test. Decided by TechLuddite on 2026-11-27: `CAP_FOWNER` stays on the Asterisk unit. A retry of a call has not been tested, with or without the capability.
 
 ## Dependencies
 
@@ -115,6 +117,8 @@ The Meshtastic Python library is in the dependency group `mesh` in `pyproject.to
 - `tests/mesh_link/run.sh`: prototype step 4 test, run by `vm/test-fax.sh`. `relay.py`, `node_config.py` and `size_probe.py` beside it are simulation aids and are not part of the gateway.
 - `tests/gateway_daemon/run.sh`: prototype step 5 test, run by `vm/test-fax.sh`. It uses the simulation aids in `tests/mesh_link/`.
 - `docs/design.md`: technical design (draft).
+- `docs/simulation-findings.md`: what each prototype step found in simulation, with the open items.
+- `docs/untested-on-hardware.md`: what has not been tested on real hardware.
 
 ## Sandbox
 
