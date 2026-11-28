@@ -76,7 +76,7 @@ def test_call_file_arrives_by_rename_after_the_tiff(spool, monkeypatch):
 
     monkeypatch.setattr(print_fax.os, "replace", recording_replace)
     queue_fax(SENDER, "text", spool=spool, received=RECEIVED)
-    assert moves == ["fax-out", "outgoing"]
+    assert moves == ["tmp", "fax-out", "outgoing"]
 
 
 def test_two_messages_get_separate_files(spool):

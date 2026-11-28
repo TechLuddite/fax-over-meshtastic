@@ -5,8 +5,10 @@ pytest and without Pillow:
 
     PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_gateway.py'
 
-The last class runs the real faxmesh.outbound and faxmesh.print_fax and is
-skipped when Pillow is not installed.
+PrintRecovery runs the real faxmesh.print_fax with a stand-in for the
+renderer, and ends the process at each step between a whole message and its
+call file. The last class runs the real faxmesh.outbound and
+faxmesh.print_fax and is skipped when Pillow is not installed.
 """
 
 import importlib.util
@@ -18,8 +20,9 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
-from faxmesh import gateway, mesh
+from faxmesh import gateway, mesh, print_fax
 from faxmesh.framing import Reassembler, split
 from faxmesh.gateway import Gateway, backoff, read_json
 
@@ -85,7 +88,8 @@ class GatewayCase(unittest.TestCase):
         self.clock = Clock()
         self.log = []
         self.prepared = []          # marker stems passed to prepare
-        self.queued = []            # messages passed to queue
+        self.queued = []            # messages that queue made a fax of
+        self.jobs = []              # job names passed to queue
         self.fail_prepare = None
         self.fail_queue = None
 
@@ -97,21 +101,27 @@ class GatewayCase(unittest.TestCase):
         return {"dest": int(marker.stem[:10]), "msg_id": msg_id,
                 "parts": split(TEXT, msg_id=msg_id)}
 
-    def queue(self, message, *, spool, paper, sender_name):
+    def queue(self, message, *, spool, paper, sender_name, job):
+        """Stands in for print_fax.queue_message: one fax per job name."""
         if self.fail_queue:
             raise self.fail_queue
+        self.jobs.append(job)
+        tiff = Path(spool) / "fax-out" / f"{job}.tif"
+        call_file = Path(spool) / "outgoing" / f"{job}.call"
+        if tiff.exists():
+            return SimpleNamespace(tiff=tiff, call_file=call_file, pages=None, state="already")
         self.queued.append(message)
-        tiff = Path(spool) / "fax-out" / f"{message.sender:010d}-{len(self.queued):016x}.tif"
         tiff.write_bytes(b"page")
-        return SimpleNamespace(tiff=tiff, call_file=Path(spool) / "outgoing" / "x.call", pages=1)
+        return SimpleNamespace(tiff=tiff, call_file=call_file, pages=1, state="queued")
 
     def start(self, **options):
         """Return a started Gateway on the test directories, as after a restart."""
         options.setdefault("sender", mesh.MeshSender(self.interface, ack_timeout=0.05,
                                                      min_interval=0.0))
         options.setdefault("settle", 0.0)
+        options.setdefault("queue", self.queue)
         gw = Gateway(self.interface, spool=self.spool, state=self.state,
-                     prepare=self.prepare, queue=self.queue, clock=self.clock,
+                     prepare=self.prepare, clock=self.clock,
                      log=self.log.append, **options)
         gw.start()
         return gw
@@ -395,6 +405,9 @@ class MeshToFax(GatewayCase):
         second = self.start()
         self.run_until_idle(second)
         self.assertEqual(len(self.queued), 1)
+        self.assertEqual(len(self.jobs), 2)         # asked again, same job name
+        self.assertEqual(self.jobs[0], self.jobs[1])
+        self.assertRegex(self.jobs[0], rf"^{PEER_DIAL}-abc123-[0-9a-f]{{8}}$")
         self.assertIn(f"message {PEER_DIAL}-abc123 was queued before the restart, "
                       "not queued again", self.log)
         self.assertEqual(list((self.state / "inbox").iterdir()), [])
@@ -478,6 +491,257 @@ class MeshToFax(GatewayCase):
         self.assertEqual(len(self.queued), 1)
         self.assertEqual(len(self.reassemble(self.interface.sent)), 1)
         self.assertEqual(self.spool_files(), [])
+
+
+def fake_render(text, sender_name, sender, received, msg_id, missing, path, paper):
+    """Stands in for print_fax._render, which needs Pillow. Writes one page."""
+    Path(path).write_bytes(b"II*\x00 " + text.encode("ascii"))
+    return 1
+
+
+def half_render(text, sender_name, sender, received, msg_id, missing, path, paper):
+    """The process ends while the TIFF is being written."""
+    Path(path).write_bytes(b"II*")
+    raise Crash()
+
+
+# Where the process ends. The steps are the ones in the module text of
+# faxmesh.print_fax, followed by the two the daemon does after it.
+CRASH_POINTS = (
+    "while the TIFF is written",
+    "before the call file is whole in tmp",
+    "after the call file is whole in tmp",
+    "after the TIFF is in fax-out",
+    "after the call file is in outgoing",
+    "after the done record",
+)
+
+
+class PrintRecovery(GatewayCase):
+    """The process ends at each step between a whole message and its call file.
+
+    The real faxmesh.print_fax runs with fake_render in place of the
+    renderer. A Crash raised inside a step stands in for the end of the
+    process: no code of print_fax or the daemon handles it, so the files
+    stay as that step left them. Every call file that enters outgoing is
+    counted, also one that Asterisk has taken away since.
+    """
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(print_fax, "_render", fake_render)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.taken = []             # call file text that "Asterisk" took
+
+    def crash_at(self, point):
+        """Return the patches that end the process at `point`."""
+        real_replace, real_sync = os.replace, gateway.sync_dir
+
+        def replace(src, dst):
+            dst = Path(dst)
+            if point == "before the call file is whole in tmp" and dst.parent.name == "tmp":
+                raise Crash()
+            real_replace(src, dst)
+            if (point, dst.parent.name) in (
+                    ("after the call file is whole in tmp", "tmp"),
+                    ("after the TIFF is in fax-out", "fax-out"),
+                    ("after the call file is in outgoing", "outgoing")):
+                raise Crash()
+
+        def sync_dir(folder):
+            real_sync(folder)
+            if point == "after the done record" and Path(folder).name == "done":
+                raise Crash()
+
+        patches = [mock.patch.object(os, "replace", replace),
+                   mock.patch.object(gateway, "sync_dir", sync_dir)]
+        if point == "while the TIFF is written":
+            patches.append(mock.patch.object(print_fax, "_render", half_render))
+        return patches
+
+    def asterisk_takes_call_files(self):
+        """What pbx_spool does after an answered call: read and delete."""
+        for call_file in sorted((self.spool / "outgoing").iterdir()):
+            self.taken.append(call_file.read_text())
+            call_file.unlink()
+
+    def restart(self):
+        gw = self.start(queue=None)
+        self.run_until_idle(gw)
+        return gw
+
+    def check_one_fax(self):
+        waiting = [path.read_text() for path in (self.spool / "outgoing").iterdir()]
+        calls = self.taken + waiting
+        self.assertEqual(len(calls), 1, "call files that entered outgoing")
+        tiffs = list((self.spool / "fax-out").iterdir())
+        self.assertEqual(len(tiffs), 1)
+        self.assertIn(f"Setvar: FAXFILE={tiffs[0]}\n", calls[0])
+        self.assertIn(TEXT.encode("ascii"), tiffs[0].read_bytes())
+        self.assertEqual(list((self.spool / "tmp").iterdir()), [])
+        self.assertEqual(list((self.state / "inbox").iterdir()), [])
+        self.assertTrue((self.state / "done" / f"{PEER_DIAL}-abc123").exists())
+
+    def crash_then_recover(self, point, asterisk_runs_between):
+        gw = self.start(queue=None)
+        for part in split(TEXT, msg_id="abc123"):
+            gw.on_packet(text_packet(part))
+        patches = self.crash_at(point)
+        for patch in patches:
+            patch.start()
+        try:
+            with self.assertRaises(Crash):
+                self.run_until_idle(gw)
+        finally:
+            for patch in patches:
+                patch.stop()
+        if asterisk_runs_between:
+            self.asterisk_takes_call_files()
+        self.restart()
+        self.check_one_fax()
+        if asterisk_runs_between:
+            self.asterisk_takes_call_files()
+        self.restart()              # a second restart changes nothing
+        self.check_one_fax()
+
+    def test_crash_at_each_step_queues_exactly_one_fax(self):
+        for point in CRASH_POINTS:
+            for asterisk_runs_between in (False, True):
+                with self.subTest(point=point, asterisk_runs_between=asterisk_runs_between):
+                    self.tearDown_state()
+                    self.crash_then_recover(point, asterisk_runs_between)
+
+    def tearDown_state(self):
+        """Empty the directories between two subtests."""
+        self.taken = []
+        for folder in (self.spool, self.state):
+            shutil.rmtree(folder, ignore_errors=True)
+        for name in ("fax", "fax-out", "outgoing", "tmp"):
+            (self.spool / name).mkdir(parents=True)
+
+    def test_files_on_disk_name_the_step_that_was_reached(self):
+        """The state after each crash point, as the restart finds it."""
+        expected = {
+            "while the TIFF is written": (["tif"], [], []),
+            "before the call file is whole in tmp": (["call.part", "tif"], [], []),
+            "after the call file is whole in tmp": (["call", "tif"], [], []),
+            "after the TIFF is in fax-out": (["call"], ["tif"], []),
+            "after the call file is in outgoing": ([], ["tif"], ["call"]),
+            "after the done record": ([], ["tif"], ["call"]),
+        }
+        for point in CRASH_POINTS:
+            with self.subTest(point=point):
+                self.tearDown_state()
+                gw = self.start(queue=None)
+                for part in split(TEXT, msg_id="abc123"):
+                    gw.on_packet(text_packet(part))
+                patches = self.crash_at(point)
+                for patch in patches:
+                    patch.start()
+                try:
+                    with self.assertRaises(Crash):
+                        self.run_until_idle(gw)
+                finally:
+                    for patch in patches:
+                        patch.stop()
+                found = tuple(sorted(path.name.split(".", 1)[1] for path in
+                                     (self.spool / name).iterdir())
+                              for name in ("tmp", "fax-out", "outgoing"))
+                self.assertEqual(found, expected[point])
+                entry = read_json(self.state / "inbox" / f"{PEER_DIAL}-abc123.json")
+                self.assertRegex(entry["job"], rf"^{PEER_DIAL}-abc123-[0-9a-f]{{8}}$")
+
+    def test_no_crash_queues_one_fax(self):
+        gw = self.start(queue=None)
+        for part in split(TEXT, msg_id="abc123"):
+            gw.on_packet(text_packet(part))
+        self.run_until_idle(gw)
+        self.check_one_fax()
+        self.assertTrue(any(line.startswith("queued ") and ", 1 pages, " in line
+                            for line in self.log))
+
+    def test_resumed_and_already_queued_are_logged(self):
+        for point, line in (("after the TIFF is in fax-out",
+                             "the TIFF from before the restart"),
+                            ("after the call file is in outgoing",
+                             "was queued before the restart, not queued again")):
+            with self.subTest(point=point):
+                self.tearDown_state()
+                self.log.clear()
+                self.crash_then_recover(point, True)
+                self.assertEqual(len([entry for entry in self.log if line in entry]), 1)
+
+    def test_old_files_of_the_same_message_id_do_not_hide_a_new_message(self):
+        """A TIFF of an earlier message with this sender and ID is in fax-out."""
+        old = self.spool / "fax-out" / f"{PEER_DIAL}-abc123-00000000.tif"
+        old.write_bytes(b"old")
+        gw = self.start(queue=None)
+        for part in split(TEXT, msg_id="abc123"):
+            gw.on_packet(text_packet(part))
+        self.run_until_idle(gw)
+        self.assertEqual(len(list((self.spool / "outgoing").iterdir())), 1)
+        self.assertEqual(len(list((self.spool / "fax-out").iterdir())), 2)
+
+    def test_inbox_entry_without_a_job_name_gets_one_before_the_first_call(self):
+        gw = self.start(queue=None)
+        key = f"{PEER_DIAL}-abc123"
+        gateway.write_json(self.state / "inbox" / f"{key}.json", {
+            "sender": PEER, "msg_id": "abc123", "text": TEXT, "first_seen": 0.0,
+            "missing": [], "started": 1.0})
+        with mock.patch.object(print_fax, "_render", half_render):
+            with self.assertRaises(Crash):
+                gw.step()
+        entry = read_json(self.state / "inbox" / f"{key}.json")
+        self.assertRegex(entry["job"], rf"^{key}-[0-9a-f]{{8}}$")
+        self.restart()
+        self.check_one_fax()
+
+    def test_plain_message_survives_a_crash_between_the_renames(self):
+        gw = self.start(queue=None)
+        gw.on_packet(text_packet("a plain message"))
+        patches = self.crash_at("after the TIFF is in fax-out")
+        for patch in patches:
+            patch.start()
+        try:
+            with self.assertRaises(Crash):
+                self.run_until_idle(gw)
+        finally:
+            for patch in patches:
+                patch.stop()
+        self.restart()
+        self.restart()
+        self.assertEqual(len(list((self.spool / "outgoing").iterdir())), 1)
+        self.assertEqual(len(list((self.spool / "fax-out").iterdir())), 1)
+        self.assertEqual(list((self.state / "inbox").iterdir()), [])
+
+    def test_error_in_the_last_rename_is_retried_without_a_second_fax(self):
+        """An OSError, not a crash: outgoing cannot be written for a while."""
+        gw = self.start(queue=None)
+        for part in split(TEXT, msg_id="abc123"):
+            gw.on_packet(text_packet(part))
+        (self.spool / "outgoing").rmdir()
+        self.run_until_idle(gw)
+        self.assertIn("error 1 of 5", self.log[-1])
+        (self.spool / "outgoing").mkdir()
+        self.clock.offset += 60
+        self.run_until_idle(gw)
+        self.check_one_fax()
+
+    def test_job_name_must_belong_to_the_sender(self):
+        for job in (f"{OTHER_DIAL}-abc123-00000000", f"{PEER_DIAL}-../x", f"{PEER_DIAL}-",
+                    f"{PEER_DIAL}-A", f"{PEER_DIAL}-" + "a" * 80):
+            with self.subTest(job=job):
+                with self.assertRaises(ValueError):
+                    print_fax.queue_fax(PEER, "text", spool=self.spool, job=job)
+        self.assertEqual(list((self.spool / "tmp").iterdir()), [])
+
+    def test_without_a_job_name_every_call_queues_a_fax(self):
+        first = print_fax.queue_fax(PEER, "text", spool=self.spool)
+        second = print_fax.queue_fax(PEER, "text", spool=self.spool)
+        self.assertNotEqual(first.call_file, second.call_file)
+        self.assertEqual((first.state, second.state), ("queued", "queued"))
+        self.assertEqual(len(list((self.spool / "outgoing").iterdir())), 2)
 
 
 @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow is not installed")

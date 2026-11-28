@@ -187,11 +187,25 @@ Open items after step 5:
 - O9 and O12 are closed.
 - O2 is unchanged and now matters more: the "already queued" check in item 15 reads `fax-out`, so a purge must keep TIFFs for at least as long as a daemon restart takes.
 - O3 is unchanged. O5 now also covers the step 5 edits to `docs/design.md`.
-- O14. A daemon killed between the two renames inside `faxmesh.print_fax` loses that message (README, Known limits). Closing it needs a call file name that the daemon can predict, which is a change to `faxmesh.print_fax`. Owner: TechLuddite, to decide.
+- O14. A daemon killed between the two renames inside `faxmesh.print_fax` loses that message (README, Known limits). Closing it needs a call file name that the daemon can predict, which is a change to `faxmesh.print_fax`. Owner: TechLuddite, to decide. Closed on 2026-11-27, see "O14: the message loss window in print_fax" below.
 - O15. Confirm on a real node that packets received while no client is connected are handed over when the daemon connects (item 11). Owner: first prototype build.
 - O16. Review `CAP_FOWNER` on the Asterisk unit (item 9). The alternative is call files owned by the user `asterisk`, which needs a helper with more privilege than either service has now. Owner: TechLuddite.
 - O17. Nothing purges `fax/failed`, `unprinted/` or `fax-out`, and nothing tells the sender that a fax failed. Owner: TechLuddite, to schedule.
 - O18. The sender's fax machine gets no report when the far gateway prints nothing. Design step 7, the delivery receipt, is still open. Owner: TechLuddite.
+
+## O14: the message loss window in print_fax, 2026-11-27
+
+Written by an AI agent, not human reviewed. TechLuddite approved the change on 2026-11-27.
+
+1. O14 is closed for a daemon that is killed. The inbox entry holds a job name, `<sender>-<message ID>-<eight random hex digits>`, written when the message is stored. `faxmesh.print_fax.queue_fax` takes it as `job` and names its files after it.
+2. The steps are: render to `<spool>/tmp/<job>.tif`, write `<spool>/tmp/<job>.call.part` and rename it to `<spool>/tmp/<job>.call`, rename the TIFF to `<spool>/fax-out/<job>.tif`, rename the call file to `<spool>/outgoing/<job>.call`. The daemon then creates the `done` record and deletes the inbox entry.
+3. After a restart the daemon calls `queue_fax` again with the same job. No TIFF in `fax-out` means Asterisk has seen nothing, so the staged files are deleted and the fax is rendered again. A TIFF in `fax-out` with the call file in `tmp` means the last rename is missing, and it is done. A TIFF in `fax-out` without a call file in `tmp` means the call file went into `outgoing`, and nothing is queued. That last case holds whether Asterisk still has the call file or has deleted it after the call.
+4. The time comparison of step 5 item 15 is removed, and with it the case where a TIFF for another message from the same sender matched. The random part of the job name keeps a new message apart from the TIFF of an older message with the same sender and message ID.
+5. An inbox entry written before this change has no job name. It gets one before its first call to `print_fax`. An entry that the old code had already passed to `print_fax` when the old daemon was killed is queued again by the new code. No gateway runs the old code outside the test VM.
+6. Tests: the class `PrintRecovery` in `tests/test_gateway.py`, standard library only, runs the daemon with the real `faxmesh.print_fax` and a stand-in for the renderer. It raises an exception that no code handles at six points: while the TIFF is written, before and after the call file is whole in `tmp`, after the TIFF is in `fax-out`, after the call file is in `outgoing`, and after the `done` record. Each point runs once with the call file left in `outgoing` and once with it taken away as Asterisk does after a call. After one restart and after a second, exactly one call file has entered `outgoing`, it names the one TIFF in `fax-out`, and `tmp` and `inbox/` are empty.
+7. Not covered: a kill of the running service with SIGKILL, and a power loss. `print_fax` syncs the TIFF, the call file and the directories after each rename. A power loss after Asterisk has read the call file and before the rename into `outgoing` is on disk can queue the fax a second time.
+8. O2 changes: the check reads `<job>.tif` in `fax-out`, so a purge must keep a TIFF for as long as its inbox entry exists.
+9. In the `fax-dev` VM `vm/test.sh` reports 196 passed and 25 subtests passed, and `vm/test-fax.sh` passes all five tests with this change. In the step 5 test gateway B's Asterisk service took the call file `<job>.call` from `outgoing`, sent the fax once and deleted the call file. `apt-get` installed no package in that run.
 
 ## Host state left in place
 
