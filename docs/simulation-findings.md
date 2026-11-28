@@ -148,6 +148,51 @@ Open items after step 4:
 - O12. A sender that starts within about 2 seconds of another process's send gets no reply and fails after 120 seconds (item 17). Owner: the gateway daemon work.
 - O13. The `meshtasticd` version pin needs a new value each time the repository publishes a build (item 12). Owner: whoever next runs `setup/meshtasticd.sh` on a fresh machine.
 
+## Prototype step 5: gateway daemon and services in simulation, 2026-11-27
+
+Written by an AI agent, not human reviewed.
+
+Result: `vm/test-fax.sh` passes all five tests in the `fax-dev` VM. In the step 5 test a two-page fax of 441 typed characters goes into gateway A, whose daemon is stopped after the first of three packets and started again. Gateway B's daemon is restarted while it holds one part. The fax comes out of gateway B once, as a one-page fax on which OCR finds all 12 typed lines and gateway A's reply number. Nothing new from a third party was installed for this step.
+
+Decisions:
+
+1. D15 is decided: `faxmesh.gateway` is one process with one connection to the node. It calls `faxmesh.outbound.process_fax` with a sender that collects the packets, sends them with `faxmesh.mesh.MeshSender`, receives through `faxmesh.mesh.MeshReceiver` and queues with `faxmesh.print_fax.queue_message`. Those modules are unchanged. `JournalReassembler` extends `faxmesh.framing.Reassembler` and writes each accepted part to disk.
+2. D16 is decided: all state is files under `/var/lib/faxmesh`, each written under a `.part` name, synced and renamed. The README section Gateway daemon lists the folders and what a restart does with each.
+3. D17 is decided: the daemon does not reconnect inside the process. It exits with status 1 when the library reports `meshtastic.connection.lost` or the connection cannot be opened, and the unit has `Restart=always` with `RestartSec=10`.
+4. D18 is decided: the services run as the users `asterisk` and `faxmesh`, and the shared spool directories belong to `asterisk:faxspool` with mode 2770. No spool directory has a permission bit for other users.
+5. D19 is decided: the Asterisk unit keeps `CAP_FOWNER` and no other capability. See item 9.
+6. D20 is decided: `setup/gateway.sh` installs the units and does not enable them, because the node address in `/etc/faxmesh/gateway.env` has to be set first.
+
+What the installed software does:
+
+7. `asterisk -f -n` under systemd writes its console log channel to standard output, and the journal stores it. `setup/gateway.sh` writes `/etc/asterisk/logger.conf` with one console line. No log file is written.
+8. Asterisk 22.12.0 started and handled fax calls as a non-root user under `ProtectSystem=strict`, `PrivateDevices`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` and the other settings of the unit, with `RuntimeDirectory`, `StateDirectory` and `LogsDirectory` set to `asterisk`. It logs `Unable to open specified master config file '/etc/asterisk/asterisk.conf', using built-in defaults`, which is expected, because the built-in directories are the ones the unit provides.
+9. With an empty capability set Asterisk logged `pbx_spool.c:353 safe_append: Unable to set utime on <call file>: Operation not permitted` when it started the call for a call file owned by the user `faxmesh`. The call was still placed and the fax was sent. With `CAP_FOWNER` the line did not appear, and the test fails if it does. What `pbx_spool` does with a retry when it cannot set the time was not tested.
+10. The Meshtastic library 2.7.11 publishes `meshtastic.connection.lost` when the TCP connection closes. In the test the relay is ended, both daemons log "the connection to the node ended" and exit, and systemd starts them again.
+11. `tests/mesh_link/relay.py` drops frames for a gateway that is not connected. The test therefore restarts gateway B's daemon only while gateway A's daemon is stopped. Whether a real node keeps received packets for a client that connects later was not tested.
+12. A unit with `NetworkNamespacePath=/run/netns/faxmesh-test` joins a namespace made with `ip netns add`. That is how the four services, the nodes, the relay and the simulated machine share one namespace with only a loopback interface.
+
+The code:
+
+13. The daemon sends one packet per pass of its main loop and handles received messages between two packets. `MeshSender` blocks until the acknowledgement, so one process cannot start two sends within the 3 second interval. That closes O12.
+14. Idempotent sending rests on three things. The job file holds the packets and the message ID before the first send. The count of acknowledged packets is written after each acknowledgement. The receiving daemon drops a repeated part, also after its own restart, because it reads `pending/`, `inbox/` and `done/` from disk.
+15. The check for "already queued" after a restart compares the time recorded in the inbox entry with the modification times of the sender's TIFFs in `fax-out`, with one second of tolerance. A TIFF for another message from the same sender written within that second would also match.
+16. `setup/asterisk.sh` now creates a spool directory only when it is missing. Before, a second run reset the modes that `setup/gateway.sh` had set.
+17. The unit tests in `tests/test_gateway.py` are 30 tests on `unittest`. On the host, with Python 3.14 and no third-party package, 28 run and the 2 that need Pillow are skipped. In the VM and in CI pytest collects all 30.
+
+Not covered: a failed send on a live node and the retry delays (unit tests only), a send that fails 8 times (unit tests only), a daemon killed with SIGKILL or a power loss, a restart of gateway B's daemon while packets are on the air, a message that times out with parts missing on a live node, a plain message from a Meshtastic app, the hourly cap, two faxes queued at once, a node at another address than this machine, enabling the units at boot, a real radio, and a real fax machine and ATA.
+
+Open items after step 5:
+
+- O9 and O12 are closed.
+- O2 is unchanged and now matters more: the "already queued" check in item 15 reads `fax-out`, so a purge must keep TIFFs for at least as long as a daemon restart takes.
+- O3 is unchanged. O5 now also covers the step 5 edits to `docs/design.md`.
+- O14. A daemon killed between the two renames inside `faxmesh.print_fax` loses that message (README, Known limits). Closing it needs a call file name that the daemon can predict, which is a change to `faxmesh.print_fax`. Owner: TechLuddite, to decide.
+- O15. Confirm on a real node that packets received while no client is connected are handed over when the daemon connects (item 11). Owner: first prototype build.
+- O16. Review `CAP_FOWNER` on the Asterisk unit (item 9). The alternative is call files owned by the user `asterisk`, which needs a helper with more privilege than either service has now. Owner: TechLuddite.
+- O17. Nothing purges `fax/failed`, `unprinted/` or `fax-out`, and nothing tells the sender that a fax failed. Owner: TechLuddite, to schedule.
+- O18. The sender's fax machine gets no report when the far gateway prints nothing. Design step 7, the delivery receipt, is still open. Owner: TechLuddite.
+
 ## Host state left in place
 
 - KVM guest `fax-dev` in pool `vms`, on the libvirt `default` NAT network.
@@ -155,6 +200,7 @@ Open items after step 4:
 - `dnsmasq` 2.93-1 installed. The system `dnsmasq.service` is disabled; libvirt runs its own instance.
 - SSH key `~/.ssh/fax-vm_ed25519` and known-hosts file `~/.ssh/known_hosts.fax-vm`, for the VM only.
 - Prototype step 4 changed nothing on the host. The libvirt `default` network and the VM were started for the work and stopped after it.
+- Prototype step 5 changed nothing on the host. The libvirt `default` network and the VM were started for the work and stopped after it.
 
 ## VM state left in place after step 4
 
@@ -162,3 +208,12 @@ Open items after step 4:
 - The packages `meshtasticd`, its 60 Debian dependencies, and `gpg` with its dependencies.
 - The system user `meshtasticd`, the groups `spi` and `gpio`, and the masked unit `meshtasticd.service`.
 - The Python packages of the `mesh` group in the project's `.venv` after a mesh test run. `vm/test.sh` removes them again.
+
+## VM state left in place after step 5
+
+- The system users `asterisk` and `faxmesh` and the group `faxspool`.
+- `/var/spool/asterisk/{fax,fax/failed,fax-out,outgoing,tmp}` owned by `asterisk:faxspool` with mode 2770.
+- `/var/lib/asterisk`, `/var/log/asterisk` and `/var/lib/faxmesh`, owned by the service users since the first start of the units.
+- `/opt/faxmesh` with the code and a Python environment that holds the locked packages of the `mesh` group, `/etc/faxmesh/gateway.env` and `/etc/asterisk/logger.conf`.
+- `faxmesh-asterisk.service` and `faxmesh-gateway.service` in `/etc/systemd/system`, stopped and not enabled.
+- The test removes its own namespace, its copies of the units, and gateway B's directories.

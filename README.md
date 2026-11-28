@@ -11,8 +11,9 @@ Prototype order:
 1. Asterisk receives a fax from the local machine into a TIFF. Passing in simulation since 2026-11-27 (see Development). Not yet tried with a real fax machine and ATA.
 2. Inbound path: mesh text to printed fax. Passing in simulation since 2026-11-27 from message text to a fax received by a simulated machine (see Development). No real fax machine or ATA has been tried.
 3. OCR and the outbound path: fax to mesh text. Passing in simulation since 2026-11-27 from a received fax to packet files in an outbox folder (see Development). No real fax machine or ATA has been tried.
-4. The mesh link: both paths joined through Meshtastic nodes. Passing in simulation since 2026-11-27: a fax into gateway A comes out as a fax at gateway B, across two `meshtasticd` nodes with simulated radios in one VM (see Development). No real radio, fax machine or ATA has been tried, and there is no gateway daemon yet.
-5. A second gateway at real distance.
+4. The mesh link: both paths joined through Meshtastic nodes. Passing in simulation since 2026-11-27: a fax into gateway A comes out as a fax at gateway B, across two `meshtasticd` nodes with simulated radios in one VM (see Development). No real radio, fax machine or ATA has been tried, and the two directions ran as separate programs.
+5. The gateway daemon: one service that holds the node's connection for both directions. Passing in simulation since 2026-11-27: the step 4 path with `faxmesh.gateway` and Asterisk running as systemd services under their own users at both gateways, including a restart of each daemon in the middle of a fax (see Development). No real radio, fax machine or ATA has been tried.
+6. A second gateway at real distance.
 
 ## Development
 
@@ -26,7 +27,62 @@ Run the prototype step 1 test with `vm/test-fax.sh`. It runs `setup/asterisk.sh`
 
 `vm/test-fax.sh` then runs the prototype step 4 test, `tests/mesh_link/run.sh`, after installing the packaged `meshtasticd` with `setup/meshtasticd.sh`. That test starts two `meshtasticd` nodes with simulated radios, a relay that carries their radio packets across, two gateway Asterisk instances and a simulated fax machine. Fax machine A faxes two typed pages to gateway A and dials node B. `python -m faxmesh.outbound --node` sends the OCR text through node A, `python -m faxmesh.mesh` on node B reassembles it and queues it with `faxmesh.print_fax`, and gateway B faxes it to machine B. The test passes when node B acknowledged every packet and OCR of the fax at machine B holds every typed line and gateway A's reply number. The whole test runs in a network namespace that holds only a loopback interface, so the nodes can reach neither the VM's network nor any MQTT server.
 
-GitHub CI runs none of the Asterisk or mesh tests. It runs the pytest suite, which covers `faxmesh.print_fax`, `faxmesh.ocr`, `faxmesh.outbound` and `faxmesh.mesh` without Asterisk, without the Meshtastic library and without a node. A stub program stands in for `tesseract` there, and a fake interface stands in for the node.
+`vm/test-fax.sh` then runs the prototype step 5 test, `tests/gateway_daemon/run.sh`, after `setup/gateway.sh` has installed the daemon and the two service units. Gateway A is `faxmesh-asterisk.service` and `faxmesh-gateway.service` as installed. Gateway B is a copy of both units with drop-ins that change only paths and ports. The two nodes, the relay and one simulated fax machine are started by the test user. All of it runs in a network namespace that holds only a loopback interface. Fax machine A faxes two typed pages to gateway A and dials node B. The test stops gateway A's daemon after its first acknowledged packet and checks that the fax and its job file are still on disk. It restarts gateway B's daemon, which restores the part it had received. It starts gateway A's daemon again, which sends the remaining packets with the same message ID and then deletes the fax. The test passes when OCR of the fax at machine B holds every typed line and gateway A's reply number, exactly one fax arrived, a fax with status `FAILED` was moved to the `failed` folder with nothing sent, and both daemons exited and were started again by systemd after the relay closed their connections. The test needs sudo in the VM. It clears gateway A's spool and state directory before and after the run.
+
+GitHub CI runs none of the Asterisk or mesh tests. It runs the pytest suite, which covers `faxmesh.print_fax`, `faxmesh.ocr`, `faxmesh.outbound`, `faxmesh.mesh` and `faxmesh.gateway` without Asterisk, without the Meshtastic library and without a node. A stub program stands in for `tesseract` there, and a fake interface stands in for the node.
+
+`tests/test_gateway.py` uses the Python standard library only. It also runs on the host without pytest and without Pillow: `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_gateway.py'`. Two of its tests run the real `faxmesh.outbound` and `faxmesh.print_fax` and are skipped when Pillow is not installed.
+
+## Gateway daemon
+
+`python -m faxmesh.gateway --node HOST:PORT` is the one process that talks to the Meshtastic node. It replaces `python -m faxmesh.outbound --node` and `python -m faxmesh.mesh` on a gateway. Every step is recorded in a file under the state directory, `/var/lib/faxmesh`, before it starts.
+
+Fax to mesh:
+
+1. The daemon lists `<spool>/fax` once a second. A marker that is at least 2 seconds old is passed to `faxmesh.outbound.process_fax`, which runs the OCR and splits the text. The packets, the message ID and the destination go into `outbound/<marker name>.json`. Nothing is sent before that file is on disk.
+2. One packet is sent at a time with `faxmesh.mesh.MeshSender`. After each acknowledgement the count of sent packets is written to the job file.
+3. A send that fails is tried again after 30 seconds, and the delay doubles after each further failure up to 900 seconds. After 8 failures in a row the fax is failed. `--retry-base`, `--retry-cap` and `--max-attempts` change those values.
+4. After the last acknowledgement the daemon deletes the TIFF, the marker and the job file, in that order.
+5. A fax that cannot be sent is moved with its marker to `<spool>/fax/failed`, beside a `.reason` file with the cause. That covers a fax status other than `SUCCESS`, an OCR error, text that needs more than 20 packets, the gateway's own number as the destination, and a send that failed 8 times in a row. Nothing deletes files from `failed`.
+6. Faxes to one destination go out in the order of their markers. A fax that waits for a retry holds back later faxes to the same destination and not those to other destinations.
+
+Mesh to fax:
+
+1. Each accepted `FX1` part is written to `pending/<sender>-<message ID>.json` as it arrives.
+2. A whole message is written to `inbox/`. A message whose sender and message ID are already in `inbox/` or `done/` is dropped.
+3. The main loop passes each inbox entry to `faxmesh.print_fax.queue_message`, creates `done/<sender>-<message ID>` and deletes the entry. A `done` record is kept for 24 hours.
+4. An entry that `print_fax` refuses 5 times is moved to `unprinted/`.
+
+After a restart:
+
+- A fax whose job file exists continues at the first packet without a recorded acknowledgement, with the same message ID. The OCR does not run again.
+- A packet that was sent but whose acknowledgement was not yet recorded is sent a second time. The receiving daemon drops it, because it is a part it already holds or a part of a message in its `inbox/` or `done/`.
+- The parts in `pending/` are fed back into the reassembly, so a message that was half received completes when the remaining parts arrive.
+- An inbox entry records the time before `print_fax` is called. When that time is present after a restart and `<spool>/fax-out` holds a TIFF for the sender written since then, the message counts as queued and is not queued again.
+- A job file that cannot be read fails the fax. It is moved to `failed` and is not sent again.
+
+The daemon exits with status 1 when the connection to the node ends or cannot be opened, and systemd starts it again after 10 seconds.
+
+Known limits:
+
+- A daemon that is killed between the two renames inside `print_fax`, after the TIFF is in `fax-out` and before the call file is in `outgoing`, treats the message as queued after the restart. That message is not printed. The window is one file write and one rename.
+- A plain direct message from a Meshtastic app has no message ID, so a repeat of it cannot be told from a new message.
+- The hourly cap on printed messages is counted in memory and starts again from zero after a restart.
+- While one packet waits for its acknowledgement, up to 120 seconds, the main loop queues no received message as a fax. Received parts are still stored during that time.
+- Nothing deletes TIFFs from `fax-out`, files from `failed` or entries from `unprinted`.
+
+## Services
+
+`setup/gateway.sh` installs two units and does not enable them:
+
+- `faxmesh-asterisk.service` runs `/usr/sbin/asterisk -f -n` as the user `asterisk`.
+- `faxmesh-gateway.service` runs `python -m faxmesh.gateway` as the user `faxmesh`, from `/opt/faxmesh`, which belongs to root. Its options come from `FAXMESH_GATEWAY_ARGS` in `/etc/faxmesh/gateway.env`.
+
+Both users are members of the group `faxspool`. The spool directories `fax`, `fax/failed`, `fax-out`, `outgoing` and `tmp` belong to `asterisk:faxspool` with mode 2770, so both services can use them and no other user can. The setgid bit gives each new file the group `faxspool`. Asterisk runs with umask 0027 and the daemon with umask 0007, because Asterisk rewrites a call file when it retries a call.
+
+Both units set `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, the kernel and control group protections, `RestrictAddressFamilies`, `RestrictNamespaces`, `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality` and `SystemCallArchitectures=native`. Asterisk may write `/run/asterisk`, `/var/lib/asterisk`, `/var/log/asterisk` and `/var/spool/asterisk`. The daemon may write `/var/lib/faxmesh` and `/var/spool/asterisk`. The daemon has an empty capability set and may open network connections only to this machine (`IPAddressAllow=localhost`). A node at another address needs that address added to the unit.
+
+Asterisk keeps one capability, `CAP_FOWNER`. `pbx_spool` sets the modification time of a call file to the time of the next attempt, and the kernel allows that only to the file's owner or to a process with `CAP_FOWNER`. The daemon owns the call files. Without the capability Asterisk logged `Unable to set utime` for the call file in the step 5 test.
 
 ## Dependencies
 
@@ -45,15 +101,19 @@ The Meshtastic Python library is in the dependency group `mesh` in `pyproject.to
 - `src/faxmesh/print_fax.py`: sender node number and message text to a TIFF in `<spool>/fax-out` and an Asterisk call file in `<spool>/outgoing`. `queue_message()` takes the output of the `framing` reassembly. It does not talk to a Meshtastic node. `faxmesh.mesh` calls it.
 - `src/faxmesh/ocr.py`: fax TIFF to one text string per page, by running the `tesseract` program once per page. It caps the page count, the page size, the time per page and the output size.
 - `src/faxmesh/outbound.py`: marker file of one received fax to mesh packets. It reads the marker, takes the destination node from the dialled digits, runs the OCR, cleans and splits the text, and passes each packet to a send interface. `OutboxSender` writes each packet to a file in `<spool>/mesh-out`. `python -m faxmesh.outbound <marker>` processes one fax into the outbox. With `--node HOST:PORT` it sends the packets through a Meshtastic node instead.
+- `src/faxmesh/gateway.py`: the gateway daemon. See Gateway daemon above.
 - `src/faxmesh/mesh.py`: the link to a Meshtastic node through the Meshtastic Python library's TCP interface. `MeshSender` is the send interface over a node: one acknowledged text direct message per packet. `MeshReceiver` checks each received text packet, reassembles with `framing` and passes whole messages on. `python -m faxmesh.mesh --node HOST:PORT` queues each received message as a fax with `print_fax.queue_message()`. It refuses packets not addressed to its node, and caps payload size, parts per message, unfinished messages and messages per hour.
 - `setup/asterisk.sh`: build and install Asterisk on Debian 13 or Raspberry Pi OS.
 - `setup/ocr.sh`: install Tesseract at pinned Debian package versions.
 - `setup/meshtasticd.sh`: install the packaged `meshtasticd` in the VM from a repository pinned by key fingerprint.
+- `setup/gateway.sh`: create the service users and the group, set the spool permissions, install the daemon into `/opt/faxmesh` and install the two units from `systemd/`.
+- `systemd/`: `faxmesh-asterisk.service` and `faxmesh-gateway.service`. See Services above.
 - `asterisk/`: Asterisk config. A call to a ten-digit number is answered and received into `/var/spool/asterisk/fax/<digits>-<call ID>.tif`. When the call ends, the dial plan writes `<digits>-<call ID>.done` beside it with the dialled digits, the fax status, the page count and the TIFF name. A call file in `/var/spool/asterisk/outgoing` calls the fax machine endpoint and sends the TIFF it names with SendFAX.
 - `tests/fax_receive/run.sh`: prototype step 1 test, run by `vm/test-fax.sh`.
 - `tests/fax_print/run.sh`: prototype step 2 test, run by `vm/test-fax.sh`.
 - `tests/fax_outbound/run.sh`: prototype step 3 test, run by `vm/test-fax.sh`.
 - `tests/mesh_link/run.sh`: prototype step 4 test, run by `vm/test-fax.sh`. `relay.py`, `node_config.py` and `size_probe.py` beside it are simulation aids and are not part of the gateway.
+- `tests/gateway_daemon/run.sh`: prototype step 5 test, run by `vm/test-fax.sh`. It uses the simulation aids in `tests/mesh_link/`.
 - `docs/design.md`: technical design (draft).
 
 ## Sandbox
@@ -63,7 +123,7 @@ Third-party packages are installed and run only inside a KVM guest, never on the
 ```sh
 vm/create.sh /path/to/debian-13-genericcloud-amd64.qcow2   # once; verify the image's SHA512 first
 vm/test.sh                                                 # sync the tree into the VM and run pytest
-vm/test-fax.sh                                             # install Asterisk, Tesseract and meshtasticd in the VM, run the three fax tests and the mesh link test
+vm/test-fax.sh                                             # install Asterisk, Tesseract, meshtasticd and the gateway services in the VM, run the three fax tests, the mesh link test and the gateway daemon test
 ```
 
 The VM sits on the libvirt `default` NAT network. Host ufw rules allow it DHCP, DNS and internet access, and deny it the LAN.
