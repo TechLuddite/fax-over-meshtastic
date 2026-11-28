@@ -120,7 +120,10 @@ sudo install -m 0644 "$here"/../asterisk/*.conf /etc/asterisk/
 # fax: received TIFFs. fax-out: TIFFs to send. outgoing: call files, read by
 # pbx_spool. tmp: where a call file is written before it is renamed into
 # outgoing. Those four must be on one filesystem. mesh-out: packet files
-# written by faxmesh.outbound.
-sudo install -d -m 0755 "$SPOOL_DIR"/{fax,fax-out,outgoing,tmp,mesh-out}
+# written by faxmesh.outbound. An existing directory is left as it is,
+# because setup/gateway.sh gives four of them another owner and mode.
+for dir in fax fax-out outgoing tmp mesh-out; do
+  [ -d "$SPOOL_DIR/$dir" ] || sudo install -d -m 0755 "$SPOOL_DIR/$dir"
+done
 
 echo "installed: $("$ASTERISK" -V)"

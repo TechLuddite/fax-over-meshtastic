@@ -1,0 +1,57 @@
+# The gateway daemon, faxmesh.gateway, as the system user "faxmesh".
+#
+# Installed by setup/gateway.sh. The daemon holds the one connection to the
+# Meshtastic node. It may write only its state directory /var/lib/faxmesh
+# and the Asterisk spool, which it reaches through the group "faxspool".
+# Options come from FAXMESH_GATEWAY_ARGS in /etc/faxmesh/gateway.env.
+#
+# The process exits with status 1 when the connection to the node ends, and
+# systemd starts it again. The state directory carries unfinished work over.
+[Unit]
+Description=Fax over Meshtastic gateway daemon
+After=network.target faxmesh-asterisk.service
+
+[Service]
+Type=simple
+User=faxmesh
+Group=faxmesh
+SupplementaryGroups=faxspool
+# TIFFs and call files for Asterisk are writable by the group and closed to
+# everyone else. Asterisk rewrites a call file when it retries a call.
+UMask=0007
+Environment=PYTHONPATH=/opt/faxmesh/src
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/faxmesh/gateway.env
+ExecStart=/opt/faxmesh/.venv/bin/python -P -m faxmesh.gateway $FAXMESH_GATEWAY_ARGS
+Restart=always
+RestartSec=10
+
+StateDirectory=faxmesh
+StateDirectoryMode=0750
+ReadWritePaths=/var/spool/asterisk
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# The node is reached over TCP on this machine. A node at another address
+# needs that address added to IPAddressAllow.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

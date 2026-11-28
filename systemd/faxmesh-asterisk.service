@@ -1,0 +1,53 @@
+# Asterisk for the fax gateway, as the system user "asterisk".
+#
+# Installed by setup/gateway.sh. Asterisk reads its config from /etc/asterisk
+# and may write only its own run, state and log directories and its spool.
+# The spool directories it shares with faxmesh-gateway.service belong to the
+# group "faxspool". Both services are members, and no other user has access.
+[Unit]
+Description=Asterisk for the fax gateway
+After=network.target
+
+[Service]
+Type=simple
+User=asterisk
+Group=asterisk
+SupplementaryGroups=faxspool
+# Received TIFFs and markers are readable by the group and by no one else.
+UMask=0027
+# -f: stay in the foreground. -n: no colour codes in the log.
+ExecStart=/usr/sbin/asterisk -f -n
+Restart=on-failure
+RestartSec=5
+
+RuntimeDirectory=asterisk
+StateDirectory=asterisk
+LogsDirectory=asterisk
+ReadWritePaths=/var/spool/asterisk
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# pbx_spool sets the modification time of a call file to the time of the
+# next attempt. The daemon owns the call files, and setting a file time to a
+# chosen value needs the owner or CAP_FOWNER. Without it Asterisk logs
+# "Unable to set utime" for every call file. No other capability is kept.
+CapabilityBoundingSet=CAP_FOWNER
+AmbientCapabilities=CAP_FOWNER
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
