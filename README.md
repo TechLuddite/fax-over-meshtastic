@@ -4,7 +4,7 @@ A fax gateway at each end of a Meshtastic LoRa mesh. Each gateway is a Raspberry
 
 No PSTN line is used. The only calls are between each fax machine and its own gateway.
 
-Status: idea stage. The technical design is a draft and has not been reviewed.
+Status: prototype, tested in simulation only. The technical design is a draft and has not been reviewed.
 
 **Not tested on hardware.** Every test so far ran in simulation inside a virtual machine: simulated `meshtasticd` nodes with simulated radios, and Asterisk instances that stand in for the fax machines. Nothing has run on a real radio, a real analogue telephone adapter or a real fax machine. `docs/untested-on-hardware.md` lists what is untested.
 
