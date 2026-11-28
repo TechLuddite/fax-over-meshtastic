@@ -31,7 +31,7 @@ Run the prototype step 1 test with `vm/test-fax.sh`. It runs `setup/asterisk.sh`
 
 GitHub CI runs none of the Asterisk or mesh tests. It runs the pytest suite, which covers `faxmesh.print_fax`, `faxmesh.ocr`, `faxmesh.outbound`, `faxmesh.mesh` and `faxmesh.gateway` without Asterisk, without the Meshtastic library and without a node. A stub program stands in for `tesseract` there, and a fake interface stands in for the node.
 
-`tests/test_gateway.py` uses the Python standard library only. It also runs on the host without pytest and without Pillow: `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_gateway.py'`. Two of its tests run the real `faxmesh.outbound` and `faxmesh.print_fax` and are skipped when Pillow is not installed.
+`tests/test_gateway.py` uses the Python standard library only. It also runs on the host without pytest and without Pillow: `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_gateway.py'`. Two of its tests run the real `faxmesh.outbound` and `faxmesh.print_fax` with the real renderer and are skipped when Pillow is not installed. Its class `PrintRecovery` runs the real `faxmesh.print_fax` with a stand-in for the renderer. It ends the process, by raising an exception that no code handles, at each step between a whole message in `inbox/` and its `done` record, restarts the daemon twice, and checks that exactly one call file entered `outgoing`.
 
 ## Gateway daemon
 
@@ -50,7 +50,7 @@ Mesh to fax:
 
 1. Each accepted `FX1` part is written to `pending/<sender>-<message ID>.json` as it arrives.
 2. A whole message is written to `inbox/`. A message whose sender and message ID are already in `inbox/` or `done/` is dropped.
-3. The main loop passes each inbox entry to `faxmesh.print_fax.queue_message`, creates `done/<sender>-<message ID>` and deletes the entry. A `done` record is kept for 24 hours.
+3. The main loop passes each inbox entry to `faxmesh.print_fax.queue_message`, creates `done/<sender>-<message ID>` and deletes the entry. A `done` record is kept for 24 hours. The inbox entry holds a job name: the entry's name, a hyphen and eight random hex digits. `print_fax` names its files after the job. It renders the TIFF to `<spool>/tmp/<job>.tif`, writes the call file to `<spool>/tmp/<job>.call.part` and renames it to `<spool>/tmp/<job>.call`, renames the TIFF to `<spool>/fax-out/<job>.tif`, and renames the call file to `<spool>/outgoing/<job>.call`.
 4. An entry that `print_fax` refuses 5 times is moved to `unprinted/`.
 
 After a restart:
@@ -58,14 +58,15 @@ After a restart:
 - A fax whose job file exists continues at the first packet without a recorded acknowledgement, with the same message ID. The OCR does not run again.
 - A packet that was sent but whose acknowledgement was not yet recorded is sent a second time. The receiving daemon drops it, because it is a part it already holds or a part of a message in its `inbox/` or `done/`.
 - The parts in `pending/` are fed back into the reassembly, so a message that was half received completes when the remaining parts arrive.
-- An inbox entry records the time before `print_fax` is called. When that time is present after a restart and `<spool>/fax-out` holds a TIFF for the sender written since then, the message counts as queued and is not queued again.
+- An inbox entry is passed to `print_fax` again with the job name it holds. `print_fax` reads from the files which step was reached. With no `<job>.tif` in `fax-out`, Asterisk has seen nothing: the staged files in `tmp` are deleted and the fax is rendered again. With `<job>.tif` in `fax-out` and `<job>.call` in `tmp`, the call file is renamed into `outgoing`. With `<job>.tif` in `fax-out` and no `<job>.call` in `tmp`, the call file went into `outgoing` before the restart, and nothing is queued. A daemon that is killed at any of these steps therefore queues the fax once after the restart. This is covered by unit tests that end the process at each step, not by a kill of the running service.
 - A job file that cannot be read fails the fax. It is moved to `failed` and is not sent again.
 
 The daemon exits with status 1 when the connection to the node ends or cannot be opened, and systemd starts it again after 10 seconds.
 
 Known limits:
 
-- A daemon that is killed between the two renames inside `print_fax`, after the TIFF is in `fax-out` and before the call file is in `outgoing`, treats the message as queued after the restart. That message is not printed. The window is one file write and one rename.
+- The check after a restart reads `<job>.tif` in `fax-out`. Deleting that TIFF while its inbox entry still exists makes the daemon queue the message a second time.
+- `print_fax` syncs each file and directory after each rename. Whether the order of the renames survives a power loss was not tested. A power loss after Asterisk has read the call file and before the rename into `outgoing` is on disk can queue the fax a second time.
 - A plain direct message from a Meshtastic app has no message ID, so a repeat of it cannot be told from a new message.
 - The hourly cap on printed messages is counted in memory and starts again from zero after a restart.
 - While one packet waits for its acknowledgement, up to 120 seconds, the main loop queues no received message as a fax. Received parts are still stored during that time.
@@ -98,7 +99,7 @@ The Meshtastic Python library is in the dependency group `mesh` in `pyproject.to
 - `src/faxmesh/text.py`: ASCII normalisation before transmission.
 - `src/faxmesh/framing.py`: split a message into mesh packets, reassemble with dedup, timeout and caps on stored parts.
 - `src/faxmesh/render.py`: text to a multi-page Group 4 fax TIFF.
-- `src/faxmesh/print_fax.py`: sender node number and message text to a TIFF in `<spool>/fax-out` and an Asterisk call file in `<spool>/outgoing`. `queue_message()` takes the output of the `framing` reassembly. It does not talk to a Meshtastic node. `faxmesh.mesh` calls it.
+- `src/faxmesh/print_fax.py`: sender node number and message text to a TIFF in `<spool>/fax-out` and an Asterisk call file in `<spool>/outgoing`. `queue_message()` takes the output of the `framing` reassembly. It does not talk to a Meshtastic node. `faxmesh.mesh` and `faxmesh.gateway` call it. With a job name from the caller, a second call for the same job continues from the files of the first and never queues a second call file.
 - `src/faxmesh/ocr.py`: fax TIFF to one text string per page, by running the `tesseract` program once per page. It caps the page count, the page size, the time per page and the output size.
 - `src/faxmesh/outbound.py`: marker file of one received fax to mesh packets. It reads the marker, takes the destination node from the dialled digits, runs the OCR, cleans and splits the text, and passes each packet to a send interface. `OutboxSender` writes each packet to a file in `<spool>/mesh-out`. `python -m faxmesh.outbound <marker>` processes one fax into the outbox. With `--node HOST:PORT` it sends the packets through a Meshtastic node instead.
 - `src/faxmesh/gateway.py`: the gateway daemon. See Gateway daemon above.

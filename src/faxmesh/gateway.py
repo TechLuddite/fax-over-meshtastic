@@ -42,10 +42,12 @@ Mesh to fax:
      thread that received the last part. A message whose key is already in
      inbox or done is dropped.
   3. The main loop passes each inbox entry to faxmesh.print_fax, then
-     creates <state>/done/<key> and deletes the entry. Before it calls
-     print_fax it records the time in the entry. After a restart, an entry
-     with a recorded time counts as queued when <spool>/fax-out holds a
-     TIFF for that sender written since that time.
+     creates <state>/done/<key> and deletes the entry. Before the first
+     call it records a job name in the entry: the key, a hyphen and eight
+     random hex digits. print_fax names its files after the job and never
+     queues a second call file for one job. After a restart the entry is
+     passed to print_fax again with the same job name, and print_fax reads
+     from its files which step it had reached.
   4. An entry that print_fax refuses `PRINT_ATTEMPTS` times is moved to
      <state>/unprinted.
 
@@ -58,6 +60,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import signal
 import stat
 import sys
@@ -307,21 +310,12 @@ class Gateway:
         else:
             write_json(self.inbox / f"{key}.json", {
                 "sender": message.sender, "msg_id": message.msg_id, "text": message.text,
-                "first_seen": message.first_seen, "missing": message.missing})
+                "first_seen": message.first_seen, "missing": message.missing,
+                "job": _new_job_name(key)})
             self.log(f"stored message {key}, {len(message.text)} characters"
                      + ("" if message.complete else f", missing parts {message.missing}"))
         if message.msg_id is not None:
             self.receiver.reassembler.forget(key)
-
-    def _queued_since(self, dial: str, started: float) -> bool:
-        """True when fax-out holds a TIFF for `dial` written since `started`."""
-        for tiff in (self.spool / "fax-out").glob(f"{dial}-*.tif"):
-            try:
-                if tiff.stat().st_mtime >= started - 1.0:
-                    return True
-            except OSError:
-                continue
-        return False
 
     def _mark_done(self, key: str, entry_path: Path) -> None:
         (self.done / key).touch()
@@ -348,17 +342,18 @@ class Gateway:
             if (self.done / key).exists():
                 path.unlink(missing_ok=True)
                 return True
-            if "started" in entry and self._queued_since(dial, float(entry["started"])):
-                self.log(f"message {key} was queued before the restart, not queued again")
-                self._mark_done(key, path)
-                return True
             if now < float(entry.get("not_before", 0.0)) <= now + self.retry_cap:
                 continue
 
-            entry["started"] = time.time()      # compared with a file time
-            write_json(path, entry)
+            job = entry.get("job")
+            if not (isinstance(job, str) and job.startswith(f"{key}-")):
+                # An entry without a job name has never been passed to
+                # print_fax by this code. The name is on disk before the
+                # first call.
+                job = entry["job"] = _new_job_name(key)
+                write_json(path, entry)
             try:
-                queued = self._queue_message(message)
+                queued = self._queue_message(message, job)
             except Exception as error:
                 failures = int(entry.get("failures", 0)) + 1
                 reason = f"{type(error).__name__}: {str(error)[:MAX_REASON_CHARS]}"
@@ -368,7 +363,6 @@ class Gateway:
                     os.replace(path, self.unprinted / path.name)
                     (self.done / key).touch()
                     return True
-                del entry["started"]            # print_fax removed its files
                 entry["failures"] = failures
                 entry["not_before"] = now + backoff(failures, self.retry_base, self.retry_cap)
                 write_json(path, entry)
@@ -376,18 +370,24 @@ class Gateway:
                          f"{PRINT_ATTEMPTS}: {reason}")
                 return True
             self._mark_done(key, path)
-            self.log(f"queued {queued.call_file} for {queued.tiff}, {queued.pages} pages, "
+            state = queued.state
+            if state == "already":
+                self.log(f"message {key} was queued before the restart, not queued again")
+                return True
+            pages = "the TIFF from before the restart" if state == "resumed" \
+                else f"{queued.pages} pages"
+            self.log(f"queued {queued.call_file} for {queued.tiff}, {pages}, "
                      f"from {dial} ({node_num_to_id(message.sender)}), "
                      f"msg {message.msg_id or 'none'}, {len(message.text)} characters"
                      + ("" if message.complete else f", missing parts {message.missing}"))
             return True
         return False
 
-    def _queue_message(self, message: Message) -> Any:
+    def _queue_message(self, message: Message, job: str) -> Any:
         queue = self._queue
         if queue is None:
-            from .print_fax import queue_message as queue   # imports Pillow
-        return queue(message, spool=self.spool, paper=self.paper,
+            from .print_fax import queue_message as queue
+        return queue(message, spool=self.spool, paper=self.paper, job=job,
                      sender_name=mesh.sender_name(self.interface, message.sender))
 
     # --- fax to mesh ---------------------------------------------------------
@@ -552,6 +552,15 @@ class Gateway:
                         path.unlink()
                 except OSError:
                     continue
+
+
+def _new_job_name(key: str) -> str:
+    """A print_fax job name for the inbox entry `key`, new on every call.
+
+    The random part keeps the name apart from the files of an older message
+    with the same sender and message ID that are still in the spool.
+    """
+    return f"{key}-{secrets.token_hex(4)}"
 
 
 def _age_key(path: Path) -> tuple[float, str]:
