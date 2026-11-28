@@ -189,7 +189,7 @@ Open items after step 5:
 - O3 is unchanged. O5 now also covers the step 5 edits to `docs/design.md`.
 - O14. A daemon killed between the two renames inside `faxmesh.print_fax` loses that message (README, Known limits). Closing it needs a call file name that the daemon can predict, which is a change to `faxmesh.print_fax`. Owner: TechLuddite, to decide. Closed on 2026-11-27, see "O14: the message loss window in print_fax" below.
 - O15. Confirm on a real node that packets received while no client is connected are handed over when the daemon connects (item 11). Owner: first prototype build.
-- O16. Review `CAP_FOWNER` on the Asterisk unit (item 9). The alternative is call files owned by the user `asterisk`, which needs a helper with more privilege than either service has now. Owner: TechLuddite.
+- O16. Review `CAP_FOWNER` on the Asterisk unit (item 9). The alternative is call files owned by the user `asterisk`, which needs a helper with more privilege than either service has now. Owner: TechLuddite. Decided by TechLuddite on 2026-11-27: `CAP_FOWNER` stays on the Asterisk unit. What `pbx_spool` does with a retry without the capability stays untested.
 - O17. Nothing purges `fax/failed`, `unprinted/` or `fax-out`, and nothing tells the sender that a fax failed. Owner: TechLuddite, to schedule.
 - O18. The sender's fax machine gets no report when the far gateway prints nothing. Design step 7, the delivery receipt, is still open. Owner: TechLuddite.
 
@@ -231,3 +231,11 @@ Written by an AI agent, not human reviewed. TechLuddite approved the change on 2
 - `/opt/faxmesh` with the code and a Python environment that holds the locked packages of the `mesh` group, `/etc/faxmesh/gateway.env` and `/etc/asterisk/logger.conf`.
 - `faxmesh-asterisk.service` and `faxmesh-gateway.service` in `/etc/systemd/system`, stopped and not enabled.
 - The test removes its own namespace, its copies of the units, and gateway B's directories.
+
+## Owner decisions for a release without hardware testing, 2026-11-27
+
+Written by an AI agent, not human reviewed.
+
+1. `CAP_FOWNER` stays on `faxmesh-asterisk.service` (O16, and D19 in step 5).
+2. The daemon keeps exiting when the connection to the node ends, and systemd starts it again after 10 seconds. There is no reconnect inside the process (D17 in step 5).
+3. `docs/untested-on-hardware.md` lists what has not been tested on real hardware. O15 stays open.
