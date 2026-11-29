@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Create the fax-dev KVM sandbox from a checksum-verified Debian 13 cloud image.
-# q35 and UEFI match the substrata VM. Without them virt-install falls back
+# q35 and UEFI are set explicitly. Without them virt-install falls back
 # to i440fx and legacy BIOS (osinfo has no Debian 13 entry), and the guest
 # resets in a loop straight after GRUB.
 # Usage: vm/create.sh /path/to/debian-13-genericcloud-amd64.qcow2
@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 virsh dominfo "$NAME" >/dev/null 2>&1 && { echo "$NAME already exists"; exit 1; }
 [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C fax-vm -f "$KEY"
 
-# NAT network, not the br0 bridge: the sandbox gets no LAN address.
+# NAT network, not a bridge to the LAN: the sandbox gets no LAN address.
 [[ $(virsh net-info default) =~ Active:[[:space:]]+yes ]] || virsh net-start default
 
 work=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME}/fax-vm.XXXXXX")

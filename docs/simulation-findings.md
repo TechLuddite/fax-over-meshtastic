@@ -1,6 +1,6 @@
 # Simulation and packaging findings, 2026-11-09
 
-Status: working notes, written by an AI agent, not human reviewed. Not yet in Substrata.
+Status: working notes, written by an AI agent, not human reviewed.
 
 ## Confirmed
 
@@ -24,7 +24,7 @@ Built on 2026-11-27 in one VM instead of two, with one relay process for both no
 
 ## Open before building
 
-- A2. Review the full Scout report for `meshtastic/python` (9 high, 14 medium known-advisory findings in its locked versions, 1 medium workspace-settings finding): `python3 -I -S ~/Projects/Public/Luddite-Scout/bin/scout meshtastic/python`. Owner: TechLuddite. Done on 2026-11-27, see "Prototype step 4" item 1.
+- A2. Review the full Scout report for `meshtastic/python` (9 high, 14 medium known-advisory findings in its locked versions, 1 medium workspace-settings finding): `scout meshtastic/python`. Owner: TechLuddite. Done on 2026-11-27, see "Prototype step 4" item 1.
 
 ## Prototype step 1, 2026-11-27
 
@@ -39,7 +39,7 @@ Status: written by an AI agent, not human reviewed.
 7. SendFAX accepted Pillow's Group 4 output unchanged for that two-page file. This answers the open note at the top of `src/faxmesh/render.py` for one file. Sending to a real machine is still prototype step 2.
 8. Not covered: a real fax machine, a real ATA, ATA registration or authentication, a system service for Asterisk, and the Raspberry Pi build. The setup script has only run on amd64.
 9. A1 is done. Luddite Scout 0.4.0 in agent mode on `meshtastic/firmware` at commit `eb99f95814128956ec6e708ecde9bf564fd93efb` reports highest severity high: 2 high (`S2.hooks`, `S2.mcp-local-program`), 7 medium (5 in S2 agent instruction files, 1 `S3.hidden-in-file`, 1 `S6.direnv`) and 48 low. The high findings are in agent tooling files in the source tree. `meshtasticd` is not installed yet. The same scan on `asterisk/asterisk` at commit `cfb0aa2a84a2c78a64c8764b213bfd0623975596` reports highest severity medium: 1 medium (`S3.hidden-in-file`) and 7 low.
-10. A3. Review the full Scout report for `meshtastic/firmware` before an agent opens a checkout of it: `python3 -I -S ~/Projects/Public/Luddite-Scout/bin/scout meshtastic/firmware`. Owner: TechLuddite.
+10. A3. Review the full Scout report for `meshtastic/firmware` before an agent opens a checkout of it: `scout meshtastic/firmware`. Owner: TechLuddite.
 
 ## Prototype step 2, 2026-11-27
 
@@ -62,7 +62,7 @@ Open items after step 2:
 - O2. Nothing deletes a TIFF from `fax-out` after it is sent. Design risk R4 asks for a purge schedule. Owner: the gateway daemon work in step 3.
 - O3. Retrying a fax that fails after the machine answers. Owner: the gateway daemon work in step 3.
 - O4. The `[fax-machine]` AOR contact and the identify address in `asterisk/pjsip.conf` are simulation values. Owner: first prototype build with an ATA.
-- O5. The edits to `docs/design.md` on 2026-11-27 are not in the Substrata document it was copied from. Owner: TechLuddite.
+- O5. The edits to `docs/design.md` on 2026-11-27 are not in the document it was copied from. Owner: TechLuddite.
 
 ## Prototype step 3, 2026-11-27
 
@@ -206,15 +206,6 @@ Written by an AI agent, not human reviewed. TechLuddite approved the change on 2
 7. Not covered: a kill of the running service with SIGKILL, and a power loss. `print_fax` syncs the TIFF, the call file and the directories after each rename. A power loss after Asterisk has read the call file and before the rename into `outgoing` is on disk can queue the fax a second time.
 8. O2 changes: the check reads `<job>.tif` in `fax-out`, so a purge must keep a TIFF for as long as its inbox entry exists.
 9. In the `fax-dev` VM `vm/test.sh` reports 196 passed and 25 subtests passed, and `vm/test-fax.sh` passes all five tests with this change. In the step 5 test gateway B's Asterisk service took the call file `<job>.call` from `outgoing`, sent the fax once and deleted the call file. `apt-get` installed no package in that run.
-
-## Host state left in place
-
-- KVM guest `fax-dev` in pool `vms`, on the libvirt `default` NAT network.
-- ufw rules on `virbr0`: DHCP (`67/udp` from `68/udp`), DNS to `192.168.122.1`, routed deny to `172.20.20.0/24`, routed allow to `br0`.
-- `dnsmasq` 2.93-1 installed. The system `dnsmasq.service` is disabled; libvirt runs its own instance.
-- SSH key `~/.ssh/fax-vm_ed25519` and known-hosts file `~/.ssh/known_hosts.fax-vm`, for the VM only.
-- Prototype step 4 changed nothing on the host. The libvirt `default` network and the VM were started for the work and stopped after it.
-- Prototype step 5 changed nothing on the host. The libvirt `default` network and the VM were started for the work and stopped after it.
 
 ## VM state left in place after step 4
 
