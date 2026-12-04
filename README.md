@@ -1,21 +1,133 @@
-# fax-over-meshtastic
+<h1 align="center">Fax over Meshtastic</h1>
 
-A fax gateway at each end of a Meshtastic LoRa mesh. Each gateway is a Raspberry Pi running Asterisk, an analogue telephone adapter (ATA) and a Meshtastic node. A sender dials the destination node number in decimal, padded to ten digits. The sending gateway receives the fax locally, runs OCR, and sends the text store-and-forward over the mesh. The receiving gateway renders the text to a TIFF and faxes it to its local machine. Plain Meshtastic direct messages to a gateway node also print as faxes.
+<p align="center">
+  A fax gateway at each end of a Meshtastic LoRa mesh. A page goes in at one
+  fax machine, crosses the mesh as text, and prints at another.
+</p>
 
-No PSTN line is used. The only calls are between each fax machine and its own gateway.
+<p align="center">
+  <img alt="Status: prototype" src="https://img.shields.io/badge/status-prototype-orange">
+  <img alt="Tested in simulation only" src="https://img.shields.io/badge/tested-simulation%20only-red">
+  <img alt="Meshtastic: meshtasticd 2.7.26" src="https://img.shields.io/badge/Meshtastic-meshtasticd%202.7.26-67ea94?logo=meshtastic&logoColor=white">
+  <img alt="Asterisk 22.12.0" src="https://img.shields.io/badge/Asterisk-22.12.0-f68f1e?logo=asterisk&logoColor=white">
+  <img alt="Tesseract 5.5.0" src="https://img.shields.io/badge/Tesseract-5.5.0-5a5a5a">
+  <img alt="Debian 13" src="https://img.shields.io/badge/Debian-13-a81d33?logo=debian&logoColor=white">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green">
+</p>
 
-Status: prototype, tested in simulation only. The technical design is a draft and has not been reviewed.
+<p align="center">
+  <img alt="Python 3.11 or later" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white">
+  <img alt="Shell" src="https://img.shields.io/badge/Shell-4eaa25?logo=gnubash&logoColor=white">
+  <img alt="systemd units" src="https://img.shields.io/badge/systemd-units-30d475?logo=systemd&logoColor=white">
+</p>
 
-**Not tested on hardware.** Every test so far ran in simulation inside a virtual machine: simulated `meshtasticd` nodes with simulated radios, and Asterisk instances that stand in for the fax machines. Nothing has run on a real radio, a real analogue telephone adapter or a real fax machine. `docs/untested-on-hardware.md` lists what is untested.
+<p align="center">
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#prototype-order">Status</a> ·
+  <a href="#built-on">Built on</a> ·
+  <a href="#development">Development</a> ·
+  <a href="#gateway-daemon">Gateway daemon</a> ·
+  <a href="#sandbox">Sandbox</a> ·
+  <a href="docs/design.md">Design</a> ·
+  <a href="CREDITS.md">Credits</a>
+</p>
 
-Prototype order:
+![The top of a fax page rendered by the receiving gateway: a header with the sender's node name, node ID, ten-digit reply number, time, message ID and page number, then the message text in a monospaced font](docs/media/rendered-fax.webp)
 
-1. Asterisk receives a fax from the local machine into a TIFF. Passing in simulation since 2026-11-27 (see Development). Not yet tried with a real fax machine and ATA.
-2. Inbound path: mesh text to printed fax. Passing in simulation since 2026-11-27 from message text to a fax received by a simulated machine (see Development). No real fax machine or ATA has been tried.
-3. OCR and the outbound path: fax to mesh text. Passing in simulation since 2026-11-27 from a received fax to packet files in an outbox folder (see Development). No real fax machine or ATA has been tried.
-4. The mesh link: both paths joined through Meshtastic nodes. Passing in simulation since 2026-11-27: a fax into gateway A comes out as a fax at gateway B, across two `meshtasticd` nodes with simulated radios in one VM (see Development). No real radio, fax machine or ATA has been tried, and the two directions ran as separate programs.
-5. The gateway daemon: one service that holds the node's connection for both directions. Passing in simulation since 2026-11-27: the step 4 path with `faxmesh.gateway` and Asterisk running as systemd services under their own users at both gateways, including a restart of each daemon in the middle of a fax (see Development). No real radio, fax machine or ATA has been tried.
-6. A second gateway at real distance.
+The image is the top of a page drawn by `faxmesh.render` from a demonstration
+message on 2026-12-03, as the receiving gateway would send it to its fax
+machine. It is the renderer's output file, not a scan of paper from a real
+machine.
+
+**Status: prototype, tested in simulation only.** Nothing has run on a real
+radio, a real analogue telephone adapter or a real fax machine. Every test so
+far ran inside a virtual machine: simulated `meshtasticd` nodes with simulated
+radios, and Asterisk instances that stand in for the fax machines.
+[docs/untested-on-hardware.md](docs/untested-on-hardware.md) lists what is
+untested. The [technical design](docs/design.md) is a draft and has not been
+reviewed.
+
+## How it works
+
+Each gateway is a Raspberry Pi running Asterisk, an analogue telephone adapter
+(ATA) and a Meshtastic node. A sender dials the destination node number in
+decimal, padded to ten digits. The sending gateway receives the fax locally,
+runs OCR, and sends the text store-and-forward over the mesh. The receiving
+gateway renders the text to a TIFF and faxes it to its local machine. Plain
+Meshtastic direct messages to a gateway node also print as faxes.
+
+No PSTN line is used. The only calls are between each fax machine and its own
+gateway.
+
+```mermaid
+flowchart LR
+    FA[Fax machine A] -- "local call through the ATA" --> GA
+    subgraph GA [Gateway A]
+        direction TB
+        A1[Asterisk ReceiveFAX] --> A2[Tesseract OCR] --> A3[FX1 parts of at most 200 bytes]
+    end
+    GA -- "acknowledged direct messages over LoRa" --> GB
+    subgraph GB [Gateway B]
+        direction TB
+        B1[Reassemble by sender and message ID] --> B2[Render Group 4 TIFF] --> B3[Asterisk SendFAX]
+    end
+    GB -- "local call through the ATA" --> FB[Fax machine B]
+    APP[Meshtastic app] -. "plain direct message" .-> GB
+```
+
+A fax image is not sent across the mesh. A compressed page is tens of
+kilobytes, which is hundreds of LoRa packets, and a live fax session needs a
+steady low-latency link. Text is about 2 KB for a full page.
+[docs/design.md](docs/design.md) gives the reasoning, the addressing, both
+paths and the risks.
+
+## Prototype order
+
+All dates are simulation results. No step has been tried with a real fax
+machine, ATA or radio.
+
+| Step | What it covers | State |
+| --- | --- | --- |
+| 1 | Asterisk receives a fax from the local machine into a TIFF | Passing in simulation since 2026-11-27 |
+| 2 | Inbound path: mesh text to printed fax | Passing in simulation since 2026-11-27, from message text to a fax received by a simulated machine |
+| 3 | OCR and the outbound path: fax to mesh text | Passing in simulation since 2026-11-27, from a received fax to packet files in an outbox folder |
+| 4 | The mesh link: both paths joined through Meshtastic nodes | Passing in simulation since 2026-11-27. A fax into gateway A comes out as a fax at gateway B, across two `meshtasticd` nodes with simulated radios in one VM. The two directions ran as separate programs |
+| 5 | The gateway daemon: one service that holds the node's connection for both directions | Passing in simulation since 2026-11-27. The step 4 path with `faxmesh.gateway` and Asterisk running as systemd services under their own users at both gateways, including a restart of each daemon in the middle of a fax |
+| 6 | A second gateway at real distance | Not started |
+
+Each step's test is described under [Development](#development), and
+[docs/simulation-findings.md](docs/simulation-findings.md) records what each
+step found.
+
+## Built on
+
+The gateway is a small amount of Python between other people's work:
+
+- **Meshtastic contributors**: the mesh itself. The tests run the packaged
+  `meshtasticd` firmware with its simulated radio, and the gateway reaches a
+  node through the [Meshtastic Python library](https://github.com/meshtastic/python).
+- **Mark Spencer, Sangoma and the Asterisk developer community**:
+  [Asterisk](https://github.com/asterisk/asterisk), which answers the local
+  call and runs ReceiveFAX and SendFAX.
+- **Steve Underwood**: [SpanDSP](https://github.com/freeswitch/spandsp), the
+  software fax machine behind those two Asterisk functions.
+- **Tesseract contributors**: [Tesseract](https://github.com/tesseract-ocr/tesseract),
+  the OCR engine that turns a received page into text. It was developed at
+  Hewlett-Packard and then at Google, with Ray Smith as lead developer until
+  2017 and Stefan Weil since.
+- **Jeffrey 'Alex' Clark and Pillow contributors, after Fredrik Lundh's PIL**:
+  [Pillow](https://github.com/python-pillow/Pillow), which draws each page and
+  writes the Group 4 TIFF.
+- **PJSIP, Debian, DejaVu Fonts, uv, pytest, QEMU/KVM and libvirt
+  contributors**: the SIP stack inside Asterisk, the operating system and its
+  packages, the typeface on every page, the locked Python environment, the
+  test runner and the sandbox the tests run in.
+
+[CREDITS.md](CREDITS.md) is the full ledger with versions and licenses. No
+third-party code is copied into this repository.
+
+Meshtastic is a registered trademark of Meshtastic LLC. This project is not
+affiliated with or endorsed by the Meshtastic project.
 
 ## Development
 
@@ -97,29 +209,34 @@ The Meshtastic Python library is in the dependency group `mesh` in `pyproject.to
 
 ## Layout
 
-- `src/faxmesh/addressing.py`: ten-digit dial string to and from a node number.
-- `src/faxmesh/text.py`: ASCII normalisation before transmission.
-- `src/faxmesh/framing.py`: split a message into mesh packets, reassemble with dedup, timeout and caps on stored parts.
-- `src/faxmesh/render.py`: text to a multi-page Group 4 fax TIFF.
-- `src/faxmesh/print_fax.py`: sender node number and message text to a TIFF in `<spool>/fax-out` and an Asterisk call file in `<spool>/outgoing`. `queue_message()` takes the output of the `framing` reassembly. It does not talk to a Meshtastic node. `faxmesh.mesh` and `faxmesh.gateway` call it. With a job name from the caller, a second call for the same job continues from the files of the first and never queues a second call file.
-- `src/faxmesh/ocr.py`: fax TIFF to one text string per page, by running the `tesseract` program once per page. It caps the page count, the page size, the time per page and the output size.
-- `src/faxmesh/outbound.py`: marker file of one received fax to mesh packets. It reads the marker, takes the destination node from the dialled digits, runs the OCR, cleans and splits the text, and passes each packet to a send interface. `OutboxSender` writes each packet to a file in `<spool>/mesh-out`. `python -m faxmesh.outbound <marker>` processes one fax into the outbox. With `--node HOST:PORT` it sends the packets through a Meshtastic node instead.
-- `src/faxmesh/gateway.py`: the gateway daemon. See Gateway daemon above.
-- `src/faxmesh/mesh.py`: the link to a Meshtastic node through the Meshtastic Python library's TCP interface. `MeshSender` is the send interface over a node: one acknowledged text direct message per packet. `MeshReceiver` checks each received text packet, reassembles with `framing` and passes whole messages on. `python -m faxmesh.mesh --node HOST:PORT` queues each received message as a fax with `print_fax.queue_message()`. It refuses packets not addressed to its node, and caps payload size, parts per message, unfinished messages and messages per hour.
-- `setup/asterisk.sh`: build and install Asterisk on Debian 13 or Raspberry Pi OS.
-- `setup/ocr.sh`: install Tesseract at pinned Debian package versions.
-- `setup/meshtasticd.sh`: install the packaged `meshtasticd` in the VM from a repository pinned by key fingerprint.
-- `setup/gateway.sh`: create the service users and the group, set the spool permissions, install the daemon into `/opt/faxmesh` and install the two units from `systemd/`.
-- `systemd/`: `faxmesh-asterisk.service` and `faxmesh-gateway.service`. See Services above.
-- `asterisk/`: Asterisk config. A call to a ten-digit number is answered and received into `/var/spool/asterisk/fax/<digits>-<call ID>.tif`. When the call ends, the dial plan writes `<digits>-<call ID>.done` beside it with the dialled digits, the fax status, the page count and the TIFF name. A call file in `/var/spool/asterisk/outgoing` calls the fax machine endpoint and sends the TIFF it names with SendFAX.
-- `tests/fax_receive/run.sh`: prototype step 1 test, run by `vm/test-fax.sh`.
-- `tests/fax_print/run.sh`: prototype step 2 test, run by `vm/test-fax.sh`.
-- `tests/fax_outbound/run.sh`: prototype step 3 test, run by `vm/test-fax.sh`.
-- `tests/mesh_link/run.sh`: prototype step 4 test, run by `vm/test-fax.sh`. `relay.py`, `node_config.py` and `size_probe.py` beside it are simulation aids and are not part of the gateway.
-- `tests/gateway_daemon/run.sh`: prototype step 5 test, run by `vm/test-fax.sh`. It uses the simulation aids in `tests/mesh_link/`.
-- `docs/design.md`: technical design (draft).
-- `docs/simulation-findings.md`: what each prototype step found in simulation, with the open items.
-- `docs/untested-on-hardware.md`: what has not been tested on real hardware.
+| Path | Contents |
+| --- | --- |
+| `src/faxmesh/addressing.py` | Ten-digit dial string to and from a node number |
+| `src/faxmesh/text.py` | ASCII normalisation before transmission |
+| `src/faxmesh/framing.py` | Split a message into mesh packets, reassemble with dedup, timeout and caps on stored parts |
+| `src/faxmesh/render.py` | Text to a multi-page Group 4 fax TIFF |
+| `src/faxmesh/print_fax.py` | Sender node number and message text to a TIFF in `<spool>/fax-out` and an Asterisk call file in `<spool>/outgoing`. `queue_message()` takes the output of the `framing` reassembly. It does not talk to a Meshtastic node. `faxmesh.mesh` and `faxmesh.gateway` call it. With a job name from the caller, a second call for the same job continues from the files of the first and never queues a second call file |
+| `src/faxmesh/ocr.py` | Fax TIFF to one text string per page, by running the `tesseract` program once per page. It caps the page count, the page size, the time per page and the output size |
+| `src/faxmesh/outbound.py` | Marker file of one received fax to mesh packets. It reads the marker, takes the destination node from the dialled digits, runs the OCR, cleans and splits the text, and passes each packet to a send interface. `OutboxSender` writes each packet to a file in `<spool>/mesh-out`. `python -m faxmesh.outbound <marker>` processes one fax into the outbox. With `--node HOST:PORT` it sends the packets through a Meshtastic node instead |
+| `src/faxmesh/gateway.py` | The gateway daemon. See [Gateway daemon](#gateway-daemon) |
+| `src/faxmesh/mesh.py` | The link to a Meshtastic node through the Meshtastic Python library's TCP interface. `MeshSender` is the send interface over a node: one acknowledged text direct message per packet. `MeshReceiver` checks each received text packet, reassembles with `framing` and passes whole messages on. `python -m faxmesh.mesh --node HOST:PORT` queues each received message as a fax with `print_fax.queue_message()`. It refuses packets not addressed to its node, and caps payload size, parts per message, unfinished messages and messages per hour |
+| `setup/asterisk.sh` | Build and install Asterisk on Debian 13 or Raspberry Pi OS |
+| `setup/ocr.sh` | Install Tesseract at pinned Debian package versions |
+| `setup/meshtasticd.sh` | Install the packaged `meshtasticd` in the VM from a repository pinned by key fingerprint |
+| `setup/gateway.sh` | Create the service users and the group, set the spool permissions, install the daemon into `/opt/faxmesh` and install the two units from `systemd/` |
+| `systemd/` | `faxmesh-asterisk.service` and `faxmesh-gateway.service`. See [Services](#services) |
+| `asterisk/` | Asterisk config. A call to a ten-digit number is answered and received into `/var/spool/asterisk/fax/<digits>-<call ID>.tif`. When the call ends, the dial plan writes `<digits>-<call ID>.done` beside it with the dialled digits, the fax status, the page count and the TIFF name. A call file in `/var/spool/asterisk/outgoing` calls the fax machine endpoint and sends the TIFF it names with SendFAX |
+| `tests/test_*.py` | The pytest suite, run by `vm/test.sh` and by GitHub CI |
+| `tests/fax_receive/run.sh` | Prototype step 1 test, run by `vm/test-fax.sh` |
+| `tests/fax_print/run.sh` | Prototype step 2 test, run by `vm/test-fax.sh` |
+| `tests/fax_outbound/run.sh` | Prototype step 3 test, run by `vm/test-fax.sh` |
+| `tests/mesh_link/run.sh` | Prototype step 4 test, run by `vm/test-fax.sh`. `relay.py`, `node_config.py` and `size_probe.py` beside it are simulation aids and are not part of the gateway |
+| `tests/gateway_daemon/run.sh` | Prototype step 5 test, run by `vm/test-fax.sh`. It uses the simulation aids in `tests/mesh_link/` |
+| `vm/` | Create the KVM guest and run the tests in it. See [Sandbox](#sandbox) |
+| `docs/design.md` | Technical design (draft) |
+| `docs/simulation-findings.md` | What each prototype step found in simulation, with the open items |
+| `docs/untested-on-hardware.md` | What has not been tested on real hardware |
+| `docs/media/` | The README image |
 
 ## Sandbox
 
@@ -132,3 +249,9 @@ vm/test-fax.sh                                             # install Asterisk, T
 ```
 
 The VM sits on the libvirt `default` NAT network. Host ufw rules allow it DHCP, DNS and internet access, and deny it the LAN.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The projects this one depends on keep their own
+licenses, which [CREDITS.md](CREDITS.md) records. The Meshtastic Python library
+that `faxmesh.mesh` imports is GPL-3.0.
