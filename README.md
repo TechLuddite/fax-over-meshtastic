@@ -12,6 +12,7 @@
   <img alt="Asterisk 22.12.0" src="https://img.shields.io/badge/Asterisk-22.12.0-f68f1e?logo=asterisk&logoColor=white">
   <img alt="Tesseract 5.5.0" src="https://img.shields.io/badge/Tesseract-5.5.0-5a5a5a">
   <img alt="Debian 13" src="https://img.shields.io/badge/Debian-13-a81d33?logo=debian&logoColor=white">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
 <p align="center">
@@ -251,4 +252,6 @@ The VM sits on the libvirt `default` NAT network. Host ufw rules allow it DHCP, 
 
 ## License
 
-No license has been chosen for this repository yet. [CREDITS.md](CREDITS.md) records the projects it depends on and their licenses.
+MIT, see [LICENSE](LICENSE). The projects this one depends on keep their own
+licenses, which [CREDITS.md](CREDITS.md) records. The Meshtastic Python library
+that `faxmesh.mesh` imports is GPL-3.0.

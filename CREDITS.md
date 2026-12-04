@@ -46,6 +46,6 @@ endorsed by either.
 
 ## License
 
-No license has been chosen for this repository yet. Before adapting other
-source, record its author, repository, revision, license and modifications
+Fax over Meshtastic is released under the MIT license ([LICENSE](LICENSE)).
+Before adapting other source, record its author, repository, revision, license and modifications
 here, and keep its notice with the copied files.
